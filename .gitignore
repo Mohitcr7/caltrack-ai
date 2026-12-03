@@ -8,3 +8,4 @@ data/*.db-wal
 data/*.db-shm
 .langgraph_api/
 .DS_Store
+dist/

@@ -60,7 +60,7 @@ tests pass. Latency measured and reported below. Known gaps are documented in
 Python 3.11+. Verified from a clean clone.
 
 ```bash
-git clone <this-repo> && cd CalorAI
+git clone <this-repo> && cd calorie-tracker
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
