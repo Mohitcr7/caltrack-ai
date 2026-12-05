@@ -266,3 +266,6 @@ ALL_TOOLS = [
     today_summary, meals_on_day, lookup_nutrition,
     recall_memory, remember, save_shortcut,
 ]
+
+# A photo turn adds one meal and never edits an earlier one (see agent._assistant).
+PHOTO_TOOLS = [x for x in ALL_TOOLS if x not in (correct_item, scale_last_meal, delete_last_meal)]

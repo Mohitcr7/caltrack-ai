@@ -284,6 +284,23 @@ CASES: list[Case] = [
     ),
 
     Case(
+        name="image_caption_after_meal",
+        why=(
+            "The same caption right after a logged breakfast. 'half of this' must "
+            "mean the photo, not breakfast: before the fix the model halved the "
+            "parathas, or claimed it had, in 5 of 5 live runs."
+        ),
+        needs_image=True,
+        turns=[Turn(text="had 3 parathas and chai for breakfast",
+                    expect_db=[("breakfast logged", has_item("paratha", 3))]),
+               Turn(text="half of this was my brother's", image="__IMAGE__",
+                    expect_db=[
+                        ("photo logged as its own meal", meal_count(2)),
+                        ("breakfast untouched", has_item("paratha", 3)),
+                    ])],
+    ),
+
+    Case(
         name="veg_awareness",
         why="A stored restriction should visibly change behaviour, not just sit in a table.",
         setup=lambda uid: memory.save_fact(uid, "diet.restriction", "Is vegetarian"),

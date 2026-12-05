@@ -4,7 +4,7 @@ Lookup order, fastest to slowest:
 
 1. exact match on the normalised name          (~0.1 ms)
 2. hand-written alias map                       (~0.1 ms)
-3. substring / token-overlap match on the table (~1 ms)
+3. near-spelling match on the table, "samosas"   (~1 ms)
 4. LLM estimate, written back to the table so it is never paid for twice
 
 Steps 1-3 cover the overwhelming majority of real messages, so the nutrition
@@ -19,23 +19,7 @@ import re
 from difflib import SequenceMatcher
 
 from . import db
-from .nutrition_seed import SEED_FOODS
-
-# Spellings and shorthands users type that map onto a canonical table entry.
-ALIASES = {
-    "chapati": "roti", "chapatti": "roti", "rotis": "roti", "roti's": "roti",
-    "parathas": "paratha", "prantha": "paratha", "parantha": "paratha",
-    "tea": "chai", "milk tea": "chai", "cutting chai": "chai",
-    "curd rice": "curd", "dahi": "curd", "yogurt": "curd",
-    "daal": "dal", "dhal": "dal", "toor dal": "dal", "moong dal": "dal",
-    "chhole": "chole", "chana masala": "chole", "channa": "chana",
-    "eggs": "egg", "anda": "egg", "bhurji": "omelette",
-    "chicken": "chicken curry", "mutton": "mutton curry", "fish": "fish curry",
-    "veg biriyani": "veg biryani", "biriyani": "biryani",
-    "noodles": "maggi", "instant noodles": "maggi",
-    "whey": "protein shake", "protein powder": "protein shake",
-    "kaju": "almonds", "nuts": "almonds",
-}
+from .nutrition_seed import SEED_ALIASES as ALIASES, SEED_FOODS
 
 # Fractional / vague portion words -> multiplier.
 QUANTITY_WORDS = {
@@ -115,18 +99,12 @@ def lookup_local(name: str) -> dict | None:
     if row:
         return _row_to_dict(row)
 
-    # Substring both directions: "aloo paratha" vs "paratha".
-    rows = conn.execute("SELECT * FROM foods").fetchall()
-    best, best_score = None, 0.0
-    for r in rows:
-        cand = r["name_norm"]
-        if cand in norm or norm in cand:
-            score = 0.9 + 0.1 * (len(cand) / max(len(norm), 1))
-        else:
-            score = SequenceMatcher(None, cand, norm).ratio()
-        if score > best_score:
-            best, best_score = r, score
-    if best is not None and best_score >= 0.82:
+    # Near-spellings only ("samosas", "paratha's"). No substring matching: it
+    # logged "eggplant curry" as egg. A real miss goes to the LLM estimate.
+    # ponytail: linear scan over every food; fine to a few thousand rows.
+    best = max(conn.execute("SELECT * FROM foods").fetchall(),
+               key=lambda r: SequenceMatcher(None, r["name_norm"], norm).ratio(), default=None)
+    if best is not None and SequenceMatcher(None, best["name_norm"], norm).ratio() >= 0.85:
         return _row_to_dict(best)
     return None
 

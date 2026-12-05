@@ -36,6 +36,7 @@ class AgentState(TypedDict):
     user_id: str
     image_path: str | None
     vision_note: str
+    photo_meal: bool    # vision found a clear plate: this turn may only add a meal
 
 
 MAX_TOOL_LOOPS = 4
@@ -103,7 +104,15 @@ def _perceive(state: AgentState) -> dict:
                 "is nothing earlier to correct, and do NOT log the full plate and "
                 "then adjust it. One log_meal call with the adjusted numbers."
             )
-    return {"vision_note": note}
+    photo_meal = not (result.error or not result.is_food or result.needs_clarification)
+    if not photo_meal:
+        return {"vision_note": note, "photo_meal": False}
+    # Put the plate into the user's own message, replacing it by id. With the
+    # plate only in the system prompt, "half of this was my brother's" after a
+    # logged breakfast read as "halve breakfast" in 5 of 5 live runs.
+    said = f"Here's a photo of what I just ate: {result.summary()}." + (f" {caption}" if caption else "")
+    turn = HumanMessage(content=said, id=state["messages"][-1].id)
+    return {"vision_note": note, "photo_meal": True, "messages": [turn]}
 
 
 def _assistant(state: AgentState) -> dict:
@@ -128,7 +137,11 @@ def _assistant(state: AgentState) -> dict:
     else:
         system = build_system_prompt(uid) + extra
 
-    llm = text_llm_with_tools(tools.ALL_TOOLS)
+    # A caption like "half of this was my brother's" reads like a correction to
+    # the previous meal, and live runs showed the model scaling breakfast instead
+    # of logging the photo, despite the note above saying not to. So on a photo
+    # turn the tools that edit earlier meals are simply not offered.
+    llm = text_llm_with_tools(tools.PHOTO_TOOLS if state.get("photo_meal") else tools.ALL_TOOLS)
     resp = llm.invoke([SystemMessage(content=system), *state["messages"]])
     return {"messages": [resp]}
 
@@ -143,11 +156,26 @@ def _route(state: AgentState) -> str:
     return END
 
 
+_ALL_TOOLS_NODE, _PHOTO_TOOLS_NODE = ToolNode(tools.ALL_TOOLS), ToolNode(tools.PHOTO_TOOLS)
+
+
+def _tools(state: AgentState) -> dict:
+    """Run the tool calls, enforcing the photo-turn restriction here as well.
+
+    Not offering a tool is not enough: live runs showed the model calling
+    scale_last_meal on a photo turn anyway, a name it knows from the
+    instructions. Here an edit tool on a photo turn comes back as an error and
+    the model has to log the photo instead.
+    """
+    tools.CURRENT_USER.set(state["user_id"])
+    return (_PHOTO_TOOLS_NODE if state.get("photo_meal") else _ALL_TOOLS_NODE).invoke(state)
+
+
 def build_graph():
     g = StateGraph(AgentState)
     g.add_node("perceive", _perceive)
     g.add_node("assistant", _assistant)
-    g.add_node("tools", ToolNode(tools.ALL_TOOLS))
+    g.add_node("tools", _tools)
     g.add_edge(START, "perceive")
     g.add_edge("perceive", "assistant")
     g.add_conditional_edges("assistant", _route, {"tools": "tools", END: END})
@@ -204,6 +232,7 @@ def _turn_state(user_id: str, text: str, image_path: str | None) -> AgentState:
         "user_id": user_id,
         "image_path": image_path,
         "vision_note": "",
+        "photo_meal": False,
     }
 
 
@@ -222,9 +251,9 @@ def chat(user_id: str, text: str, image_path: str | None = None) -> str:
     reply = ""
     for m in reversed(result["messages"]):
         if isinstance(m, AIMessage):
-            text = _text_of(m.content).strip()
-            if text:
-                reply = text
+            piece = _text_of(m.content).strip()
+            if piece:
+                reply = piece
                 break
     _finish(user_id, text, reply, image_path)
     return reply
@@ -240,10 +269,10 @@ def chat_stream(user_id: str, text: str, image_path: str | None = None):
             continue
         if not isinstance(chunk, AIMessage):
             continue
-        text = _text_of(chunk.content)
-        if text:
-            emitted.append(text)
-            yield text
+        piece = _text_of(chunk.content)
+        if piece:
+            emitted.append(piece)
+            yield piece
     _finish(user_id, text, "".join(emitted).strip(), image_path)
 
 
