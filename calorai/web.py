@@ -153,11 +153,7 @@ async def chat(user: str = Form("demo"), text: str = Form(""), image: str = Form
 @app.post("/api/reset")
 def reset(user: str = Form("demo")) -> JSONResponse:
     """Wipe one user so a demo can be re-run from a clean slate."""
-    with db.tx() as conn:
-        conn.execute("DELETE FROM meals WHERE user_id=?", (user,))
-        conn.execute("DELETE FROM memories WHERE user_id=?", (user,))
-        conn.execute("DELETE FROM memory_history WHERE user_id=?", (user,))
-        conn.execute("DELETE FROM messages WHERE user_id=?", (user,))
+    db.delete_user(user)
     return JSONResponse({"ok": True})
 
 

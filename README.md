@@ -32,6 +32,8 @@ tests pass. Latency measured and reported below. Known gaps are documented in
 [Assumptions and trade-offs](#assumptions-and-trade-offs) and
 [What I'd build next](#what-id-build-next) rather than left for you to find.
 
+**WhatsApp pilot:** clients log over WhatsApp and coaches see a dashboard. Setup in [PILOT.md](PILOT.md).
+
 ---
 
 ## Contents

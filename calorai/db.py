@@ -152,6 +152,13 @@ def reset_db() -> None:
     connect()
 
 
+def delete_user(user_id: str) -> None:
+    """Erase everything stored about one user. Meal items go by ON DELETE CASCADE."""
+    with tx() as conn:
+        for table in ("meals", "memories", "memory_history", "messages"):
+            conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
+
+
 # --------------------------------------------------------------------------
 # meals
 # --------------------------------------------------------------------------
