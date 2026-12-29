@@ -1,7 +1,7 @@
 """WhatsApp pilot: clients log meals over WhatsApp, coaches see a dashboard.
 
-    python -m calorai.pilot           # serve on $PORT (default 8000)
-    python -m calorai.pilot report    # week-by-week logging per client
+    python -m caltrack.pilot           # serve on $PORT (default 8000)
+    python -m caltrack.pilot report    # week-by-week logging per client
 
 Deliberately separate from web.py. That demo UI reads and wipes any user named
 in a query parameter, with no login: fine on localhost, unacceptable for real
@@ -21,7 +21,7 @@ Environment
   WHATSAPP_PHONE_ID      phone number ID of the number clients message
   WHATSAPP_VERIFY_TOKEN  any string; paste the same one into Meta's webhook form
   WHATSAPP_APP_SECRET    the app secret; every webhook POST must be signed with it
-  CALORAI_COACHES        "priya:long-password,rahul:another-password"
+  CALTRACK_COACHES        "priya:long-password,rahul:another-password"
   TZ                     defaults to Asia/Kolkata, so a day ends at Indian midnight
 """
 
@@ -53,7 +53,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials  # noqa: E402
 
 from . import agent, db  # noqa: E402  (db import loads .env via config)
 
-log = logging.getLogger("calorai.pilot")
+log = logging.getLogger("caltrack.pilot")
 
 API = f"https://graph.facebook.com/{os.getenv('WHATSAPP_API_VERSION', 'v23.0')}"
 TOKEN = os.getenv("WHATSAPP_TOKEN", "")
@@ -61,7 +61,7 @@ PHONE_ID = os.getenv("WHATSAPP_PHONE_ID", "")
 VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
 APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "")
 COACHES = {code.strip().lower(): pw.strip() for code, _, pw in
-           (p.partition(":") for p in os.getenv("CALORAI_COACHES", "").split(",")) if pw.strip()}
+           (p.partition(":") for p in os.getenv("CALTRACK_COACHES", "").split(",")) if pw.strip()}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pilot_clients (
@@ -90,7 +90,7 @@ ONLY_TEXT = "I can read text and photos. Tell me what you ate, or send a photo o
 FAILED = "Sorry, something went wrong on my side. Please send that again in a minute."
 YES = {"yes", "y", "ok", "okay", "agree", "i agree", "yes please"}
 
-app = FastAPI(title="CalorAI pilot", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="CalTrack AI pilot", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 # --------------------------------------------------------------------------
@@ -325,7 +325,7 @@ def main() -> None:
         print(report())
         return
     missing = [k for k in ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_ID", "WHATSAPP_VERIFY_TOKEN",
-                           "WHATSAPP_APP_SECRET", "CALORAI_COACHES") if not os.getenv(k)]
+                           "WHATSAPP_APP_SECRET", "CALTRACK_COACHES") if not os.getenv(k)]
     if missing:
         sys.exit("Missing settings: " + ", ".join(missing))
     import uvicorn

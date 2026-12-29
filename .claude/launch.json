@@ -2,9 +2,9 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "calorai-web",
+      "name": "caltrack-web",
       "runtimeExecutable": ".venv/bin/python",
-      "runtimeArgs": ["-m", "calorai.web"],
+      "runtimeArgs": ["-m", "caltrack.web"],
       "port": 8000
     }
   ]

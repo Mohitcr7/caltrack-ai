@@ -24,7 +24,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from calorai import db, memory  # noqa: E402
+from caltrack import db, memory  # noqa: E402
 
 # Spread across the shapes of message the agent actually sees: a plain log, a
 # correction, a query answered from the prompt, a memory recall, a fractional
@@ -61,7 +61,7 @@ def report(label: str, totals: list[float], firsts: list[float]) -> None:
 
 
 def bench_text(runs: int, verbose: bool) -> tuple[list[float], list[float]]:
-    from calorai.agent import chat_stream
+    from caltrack.agent import chat_stream
 
     totals, firsts = [], []
     for i in range(runs):
@@ -84,7 +84,7 @@ def bench_text(runs: int, verbose: bool) -> tuple[list[float], list[float]]:
 
 
 def bench_image(runs: int, image: str, verbose: bool) -> tuple[list[float], list[float]]:
-    from calorai.agent import chat_stream
+    from caltrack.agent import chat_stream
 
     totals, firsts = [], []
     for i in range(runs):
@@ -115,7 +115,7 @@ def main() -> None:
     args = ap.parse_args()
 
     print(f"warming up (first call pays connection setup, excluded from stats)...")
-    from calorai.agent import chat
+    from caltrack.agent import chat
     chat("bench_warmup", "hi")
 
     t_totals, t_firsts = bench_text(args.runs, args.verbose)

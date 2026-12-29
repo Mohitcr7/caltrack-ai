@@ -18,14 +18,14 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from calorai import db, memory  # noqa: E402
+from caltrack import db, memory  # noqa: E402
 from evals.cases import CASES  # noqa: E402
 
 GREEN, RED, YELLOW, DIM, RESET = "\033[32m", "\033[31m", "\033[33m", "\033[2m", "\033[0m"
 
 
 def run_case(case, image_path: str | None, verbose: bool) -> tuple[bool, list[str]]:
-    from calorai.agent import chat
+    from caltrack.agent import chat
 
     uid = f"eval_{case.name}"
     # Clean slate for this user only.

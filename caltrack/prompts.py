@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
-BASE = """You are CalorAI, a calorie tracker that lives inside WhatsApp. You talk
+BASE = """You are CalTrack AI, a calorie tracker that lives inside WhatsApp. You talk
 like a friend who happens to be good at nutrition, not like an app.
 
 STYLE

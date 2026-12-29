@@ -1,10 +1,10 @@
 ---
-name: calorie-tracker
+name: caltrack-ai
 description: Conversational calorie and macro tracker. Use when the user says what they ate ("had 2 parathas and chai"), shares a photo of a meal, corrects an earlier entry ("actually that was 3 rotis not 2"), refers to a saved meal ("my usual"), states a diet fact or goal ("i'm vegetarian", "allergic to peanuts", "aiming for 140g protein"), or asks how they are doing today or this week. Logs to a local SQLite file; every total and every "left vs goal" number comes from the database, never from mental arithmetic. Knows about 190 common foods, Indian home food especially.
 version: 1.1.0
 ---
 
-# Calorie Tracker
+# CalTrack AI
 
 Log meals from plain conversation. The user says what they ate; you log it and
 reply with the calorie number, like a friend texting back. No forms, no
@@ -15,12 +15,12 @@ questions you don't need.
 Two bundled scripts, Python 3.9+, standard library only: no installs, no
 network calls.
 
-    python3 scripts/calorie_tracker.py <command> [args]    every request
+    python3 scripts/caltrack.py <command> [args]    every request
     python3 scripts/setup.py                               once, to install the food table
 
 On Windows, use `python` (or `py`) if `python3` is not found.
 
-Data lives in one SQLite file on the user's machine, `~/.calorie-tracker/meals.db`.
+Data lives in one SQLite file on the user's machine, `~/.caltrack-ai/meals.db`.
 If the user asks where their data is or wants it gone, tell them that path;
 deleting the file erases everything.
 

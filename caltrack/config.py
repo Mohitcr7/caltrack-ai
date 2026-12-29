@@ -23,7 +23,7 @@ than taking the product down.
   string alone.
 
 The eval and latency runs in the README were taken with vision pinned to Haiku
-(CALORAI_VISION_MODEL in .env) to keep test cost down. The shipped default is
+(CALTRACK_VISION_MODEL in .env) to keep test cost down. The shipped default is
 Sonnet 5, which is the configuration the design argument above is about.
 
 Why these:
@@ -68,7 +68,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = Path(os.getenv("CALORAI_DB", ROOT / "data" / "calorai.db"))
+DB_PATH = Path(os.getenv("CALTRACK_DB", ROOT / "data" / "caltrack.db"))
 
 # --------------------------------------------------------------------------
 # credentials
@@ -95,27 +95,27 @@ GEMINI_API_KEY = _key("GEMINI_API_KEY")
 #   auto      -> Claude primary, Gemini failover (default)
 #   anthropic -> Claude only, no failover
 #   google    -> Gemini only
-PROVIDER_MODE = os.getenv("CALORAI_PROVIDER", "auto").lower()
+PROVIDER_MODE = os.getenv("CALTRACK_PROVIDER", "auto").lower()
 
 # --------------------------------------------------------------------------
 # models
 # --------------------------------------------------------------------------
-TEXT_MODEL = os.getenv("CALORAI_TEXT_MODEL", "claude-haiku-4-5-20251001")
-VISION_MODEL = os.getenv("CALORAI_VISION_MODEL", "claude-sonnet-5")
-EXTRACTOR_MODEL = os.getenv("CALORAI_EXTRACTOR_MODEL", "claude-haiku-4-5-20251001")
+TEXT_MODEL = os.getenv("CALTRACK_TEXT_MODEL", "claude-haiku-4-5-20251001")
+VISION_MODEL = os.getenv("CALTRACK_VISION_MODEL", "claude-sonnet-5")
+EXTRACTOR_MODEL = os.getenv("CALTRACK_EXTRACTOR_MODEL", "claude-haiku-4-5-20251001")
 
-FALLBACK_TEXT_MODEL = os.getenv("CALORAI_FALLBACK_TEXT_MODEL", "gemini-3.5-flash-lite")
-FALLBACK_VISION_MODEL = os.getenv("CALORAI_FALLBACK_VISION_MODEL", "gemini-3.5-flash")
-FALLBACK_EXTRACTOR_MODEL = os.getenv("CALORAI_FALLBACK_EXTRACTOR_MODEL", "gemini-3.5-flash-lite")
+FALLBACK_TEXT_MODEL = os.getenv("CALTRACK_FALLBACK_TEXT_MODEL", "gemini-3.5-flash-lite")
+FALLBACK_VISION_MODEL = os.getenv("CALTRACK_FALLBACK_VISION_MODEL", "gemini-3.5-flash")
+FALLBACK_EXTRACTOR_MODEL = os.getenv("CALTRACK_FALLBACK_EXTRACTOR_MODEL", "gemini-3.5-flash-lite")
 
 # --------------------------------------------------------------------------
 # timeouts (seconds)
 # --------------------------------------------------------------------------
-TEXT_TIMEOUT = float(os.getenv("CALORAI_TEXT_TIMEOUT", "10"))
-TEXT_FALLBACK_TIMEOUT = float(os.getenv("CALORAI_TEXT_FALLBACK_TIMEOUT", "12"))
-VISION_TIMEOUT = float(os.getenv("CALORAI_VISION_TIMEOUT", "15"))
-VISION_FALLBACK_TIMEOUT = float(os.getenv("CALORAI_VISION_FALLBACK_TIMEOUT", "20"))
-EXTRACTOR_TIMEOUT = float(os.getenv("CALORAI_EXTRACTOR_TIMEOUT", "15"))
+TEXT_TIMEOUT = float(os.getenv("CALTRACK_TEXT_TIMEOUT", "10"))
+TEXT_FALLBACK_TIMEOUT = float(os.getenv("CALTRACK_TEXT_FALLBACK_TIMEOUT", "12"))
+VISION_TIMEOUT = float(os.getenv("CALTRACK_VISION_TIMEOUT", "15"))
+VISION_FALLBACK_TIMEOUT = float(os.getenv("CALTRACK_VISION_FALLBACK_TIMEOUT", "20"))
+EXTRACTOR_TIMEOUT = float(os.getenv("CALTRACK_EXTRACTOR_TIMEOUT", "15"))
 
 # PROMPT CACHING
 # Anthropic will only cache a prefix above a per-model minimum. Measured against
@@ -143,14 +143,14 @@ EXTRACTOR_TIMEOUT = float(os.getenv("CALORAI_EXTRACTOR_TIMEOUT", "15"))
 # valid budget and keeps the original intent (skip the reasoning pass) as
 # closely as the 3.x API now allows; gemini-2.5-flash(-lite) accepts 1 too, so
 # this does not regress accounts still on the 2.5 line.
-TEXT_THINKING_BUDGET = int(os.getenv("CALORAI_TEXT_THINKING", "1"))
-VISION_THINKING_BUDGET = int(os.getenv("CALORAI_VISION_THINKING", "1"))
+TEXT_THINKING_BUDGET = int(os.getenv("CALTRACK_TEXT_THINKING", "1"))
+VISION_THINKING_BUDGET = int(os.getenv("CALTRACK_VISION_THINKING", "1"))
 
 # --------------------------------------------------------------------------
 # behaviour thresholds
 # --------------------------------------------------------------------------
 # Tier-1 memory injection budget: how many facts may enter the system prompt.
-MAX_TIER1_FACTS = int(os.getenv("CALORAI_MAX_TIER1_FACTS", "15"))
+MAX_TIER1_FACTS = int(os.getenv("CALTRACK_MAX_TIER1_FACTS", "15"))
 
 # Ambiguity policy: if a portion guess could swing the meal's calories by more
 # than this fraction, ask instead of assuming.

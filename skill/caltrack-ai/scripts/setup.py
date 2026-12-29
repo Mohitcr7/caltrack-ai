@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Calorie Tracker setup: writes the food table into the database. Run once.
+"""CalTrack AI setup: writes the food table into the database. Run once.
 
 Rerun after a skill update to pick up new foods. Safe to rerun: foods saved
 with add-food are never overwritten. Python 3.9+, standard library only.
@@ -11,7 +11,7 @@ import argparse
 import sqlite3
 from pathlib import Path
 
-FOODS_VERSION = 1  # must match calorie_tracker.py
+FOODS_VERSION = 1  # must match caltrack.py
 
 # Per ONE unit: (display, unit, kcal, protein_g, carbs_g, fat_g, veg).
 # Typical home or restaurant portions. Estimates, good to roughly +/-15-20%.
@@ -250,8 +250,8 @@ ALIASES = {
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Install the Calorie Tracker food table.")
-    ap.add_argument("--db", default="~/.calorie-tracker/meals.db")
+    ap = argparse.ArgumentParser(description="Install the CalTrack AI food table.")
+    ap.add_argument("--db", default="~/.caltrack-ai/meals.db")
     path = Path(ap.parse_args().db).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(path)

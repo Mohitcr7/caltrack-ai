@@ -1,11 +1,11 @@
 # WhatsApp pilot
 
 Clients log meals by messaging a WhatsApp number. Their coach sees each client's
-day on a password-protected page. The server is `calorai/pilot.py`; the agent is
+day on a password-protected page. The server is `caltrack/pilot.py`; the agent is
 the same one the rest of this repo tests.
 
-    python -m calorai.pilot           # run the server
-    python -m calorai.pilot report    # days logged per client, week by week
+    python -m caltrack.pilot           # run the server
+    python -m caltrack.pilot report    # days logged per client, week by week
     .venv/bin/python -m tests.test_pilot
 
 ## 1. Meta setup (you)
@@ -33,19 +33,19 @@ Any host that keeps one Python process running, gives it HTTPS, and has a
 persistent disk. Around $5 a month, for example Railway with a volume. Avoid
 free tiers that sleep: they answer webhooks late and Meta retries or drops them.
 
-- Start command: `python -m calorai.pilot` (it reads `PORT` if the host sets one).
+- Start command: `python -m caltrack.pilot` (it reads `PORT` if the host sets one).
 - Settings, all listed in `.env.example`:
   - `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` if you want failover
   - `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`
-  - `CALORAI_COACHES=priya:<long password>,rahul:<long password>`
-  - `CALORAI_DB=/data/calorai.db`, on the persistent disk
-- Leave `CALORAI_VISION_MODEL` unset so photos go to Sonnet. The Haiku
+  - `CALTRACK_COACHES=priya:<long password>,rahul:<long password>`
+  - `CALTRACK_DB=/data/caltrack.db`, on the persistent disk
+- Leave `CALTRACK_VISION_MODEL` unset so photos go to Sonnet. The Haiku
   override in the local `.env` misread the sample plate (idli instead of roti
   and dal).
 - The server refuses to start with a setting missing, and rejects any webhook
   call not signed with the app secret.
 - `TZ` defaults to `Asia/Kolkata`, so a day ends at Indian midnight.
-- Back up the database weekly: `sqlite3 /data/calorai.db ".backup /data/backup.db"`,
+- Back up the database weekly: `sqlite3 /data/caltrack.db ".backup /data/backup.db"`,
   then download the copy.
 
 ## 3. Test before inviting clients
@@ -66,7 +66,7 @@ From one of the 5 registered phones, message the test number:
   and the last 7 days are one click away.
 - Numbers that never joined get one fixed reply and cost nothing. Nothing is
   stored and no model runs until a client replies YES.
-- Once a week, run `python -m calorai.pilot report` on the server. It shows days
+- Once a week, run `python -m caltrack.pilot report` on the server. It shows days
   logged in each client's weeks 1 to 4. The line that decides the pilot is
   "Week-4 active (3+ days logged)".
 

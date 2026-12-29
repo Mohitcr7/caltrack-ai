@@ -1,4 +1,4 @@
-# CalorAI — Engineering Report
+# CalTrack AI — Engineering Report
 
 A detailed account of what was built, how each requirement was satisfied, how it
 was verified, and what it would take to run this at scale.
@@ -34,7 +34,7 @@ engineering behind it.
 |---|---|---|
 | 6 core features | all implemented | eval suite + manual verification below |
 | Eval suite | 15 cases, DB-level assertions | 1 failure in 7 full runs |
-| Failover tests | 6/6 stub tests, **+ 2/2 live on Gemini** | `tests/test_failover.py` + a real `CALORAI_PROVIDER=google` run |
+| Failover tests | 6/6 stub tests, **+ 2/2 live on Gemini** | `tests/test_failover.py` + a real `CALTRACK_PROVIDER=google` run |
 | Clean clone | verified end to end | fresh clone + venv + `requirements.txt` |
 | Text latency | **p50 1.97s / p95 2.80s** | n=20, mixed message shapes |
 | Image latency | **p50 6.12s / p95 10.07s** | n=8, Sonnet 5 vision |
@@ -107,7 +107,7 @@ Memory gets two write paths for a deliberate reason — see feature 5.
 turn, so the model cannot address another user's data even if it constructs a
 call that tries. This is verified by the `session_isolation` eval.
 
-**Files:** [`agent.py`](calorai/agent.py), [`tools.py`](calorai/tools.py)
+**Files:** [`agent.py`](caltrack/agent.py), [`tools.py`](caltrack/tools.py)
 
 ---
 
@@ -147,7 +147,7 @@ Conversation history is rehydrated from `messages` (last 8) at the start of ever
 turn, which is why a fresh process continues mid-thread rather than starting
 cold.
 
-**Files:** [`db.py`](calorai/db.py)
+**Files:** [`db.py`](caltrack/db.py)
 
 ---
 
@@ -290,7 +290,7 @@ the same number means different things on different models. It catches
 catastrophic failures but is close to meaningless as a quality signal. Documented
 as a known weakness rather than presented as a working safeguard.
 
-**Files:** [`vision.py`](calorai/vision.py)
+**Files:** [`vision.py`](caltrack/vision.py)
 
 ---
 
@@ -374,7 +374,7 @@ is the property that makes the design scale — prompt size is bounded by the
 - `veg_awareness` — a stored restriction visibly changes behaviour
 - Three-process test — memory survives and is used two processes later
 
-**Files:** [`memory.py`](calorai/memory.py)
+**Files:** [`memory.py`](caltrack/memory.py)
 
 ---
 
@@ -423,7 +423,7 @@ about, and it was caught by an eval going red.
 - `basic_log` — "had 2 parathas and chai" asks nothing at all
 - `memory_teach_alias` — asks exactly once, then never again
 
-**Files:** [`prompts.py`](calorai/prompts.py)
+**Files:** [`prompts.py`](caltrack/prompts.py)
 
 ---
 
@@ -542,7 +542,7 @@ The 10s figure is measured, not guessed — see [Latency](#latency).
 
 ### Verified live
 
-`CALORAI_PROVIDER=google` forces every role onto Gemini with Claude excluded
+`CALTRACK_PROVIDER=google` forces every role onto Gemini with Claude excluded
 entirely, confirmed via `llm.have_anthropic()` returning `False` before any
 model call — so the following did not fall back to Claude by accident.
 `basic_log` and `correction_no_double_count` ran end to end on Gemini alone and
@@ -752,7 +752,7 @@ running the actual call, not reading documentation about it.
 ## Scaling this up
 
 Everything above is a single-process CLI backed by SQLite. This section is what
-it would take to run CalorAI as a real WhatsApp product, with an actual budget.
+it would take to run CalTrack AI as a real WhatsApp product, with an actual budget.
 
 Assume a target of **100,000 monthly active users**, averaging **8 text turns and
 1 photo per day**.

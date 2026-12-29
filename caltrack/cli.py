@@ -20,7 +20,7 @@ from . import db, memory
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif", ".bmp"}
 console = Console()
 
-BANNER = """[bold green]CalorAI[/] -- text what you ate.
+BANNER = """[bold green]CalTrack AI[/] -- text what you ate.
 Attach a photo by including its path in the message.
 Commands: [cyan]/today[/] [cyan]/memory[/] [cyan]/meals[/] [cyan]/user <id>[/] [cyan]/quit[/]
 """
@@ -81,7 +81,7 @@ def handle_command(cmd: str, user_id: str) -> tuple[bool, str]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="CalorAI conversational meal logger")
+    ap = argparse.ArgumentParser(description="CalTrack AI conversational meal logger")
     ap.add_argument("--user", default="default", help="user id (session isolation)")
     ap.add_argument("--no-stream", action="store_true", help="wait for the full reply")
     ap.add_argument("--timing", action="store_true", help="print per-turn latency")
@@ -116,9 +116,9 @@ def main() -> None:
         start = time.perf_counter()
         try:
             if args.no_stream:
-                console.print(f"[bold green]calorai[/] > {chat(user_id, text, image)}")
+                console.print(f"[bold green]caltrack[/] > {chat(user_id, text, image)}")
             else:
-                console.print("[bold green]calorai[/] > ", end="")
+                console.print("[bold green]caltrack[/] > ", end="")
                 for tok in chat_stream(user_id, text, image):
                     console.print(tok, end="")
                 console.print()

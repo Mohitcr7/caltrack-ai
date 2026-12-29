@@ -1,4 +1,4 @@
-"""Live check of the calorie-tracker skill inside a real agent (Claude Code).
+"""Live check of the caltrack-ai skill inside a real agent (Claude Code).
 
 Each case gets a fresh temp project with the skill installed as a project
 skill and its own database, talks to `claude -p`, and is graded on the
@@ -20,9 +20,9 @@ from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / "skill" / "calorie-tracker"
+SKILL = ROOT / "skill" / "caltrack-ai"
 PLATE = ROOT / "samples" / "plate.jpg"
-DEFAULT_DB = "~/.calorie-tracker/meals.db"
+DEFAULT_DB = "~/.caltrack-ai/meals.db"
 TODAY, YESTERDAY = date.today().isoformat(), (date.today() - timedelta(days=1)).isoformat()
 
 
@@ -86,7 +86,10 @@ CASES = [
      "turns": [T("my usual", has("paratha"), meal_count(1), none=["what is your usual", "what do you mean"])]},
     {"name": "memory_teach_alias", "turns": [
         T("my usual", any=["?"]),
-        T("2 parathas and a chai, same every morning", has("paratha"), memory("alias.my usual"))]},
+        T("2 parathas and a chai, same every morning", has("paratha"),
+          # "my usual" or "usual": recall drops "my", so either key is found next time
+          ("shortcut saved", lambda db: bool(q(db, "SELECT 1 FROM memories WHERE key LIKE 'alias.%usual%'"
+                                                   " AND payload IS NOT NULL"))))]},
     {"name": "same_as_yesterday", "setup": [["log", "roti=3", "dal", "--days-ago", "1"]],
      "turns": [T("same as yesterday", has("roti", 3), has("dal"), meal_count(1))]},
     {"name": "image_only", "turns": [T("./plate.jpg", meal_count(1), kcal_between(300, 1600),
@@ -118,17 +121,17 @@ CASES = [
 def run_case(case, model):
     tmp = Path(tempfile.mkdtemp(prefix="ct-live-"))
     db = tmp / "meals.db"
-    scripts = tmp / ".claude" / "skills" / "calorie-tracker" / "scripts"
+    scripts = tmp / ".claude" / "skills" / "caltrack-ai" / "scripts"
     shutil.copytree(SKILL, scripts.parent)
     for s in scripts.glob("*.py"):  # point the copy at this case's own database
         s.write_text(s.read_text().replace(DEFAULT_DB, str(db)))
     shutil.copy(PLATE, tmp / "plate.jpg")
     py = lambda *a: subprocess.run([sys.executable, *map(str, a)], check=True, capture_output=True)
-    py(scripts / "calorie_tracker.py", "context")  # creates the tables; food table stays empty
+    py(scripts / "caltrack.py", "context")  # creates the tables; food table stays empty
     if not case.get("fresh"):
         py(scripts / "setup.py")
     for args in case.get("setup", []):
-        py(scripts / "calorie_tracker.py", *args)
+        py(scripts / "caltrack.py", *args)
 
     session, fails, log = None, [], []
     for n, t in enumerate(case["turns"], 1):

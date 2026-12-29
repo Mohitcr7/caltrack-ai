@@ -10,11 +10,11 @@ import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skill" / "calorie-tracker" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skill" / "caltrack-ai" / "scripts"
 DB = Path(tempfile.mkdtemp()) / "test.db"
 
 
-def run(*args, ok=True, script="calorie_tracker.py"):
+def run(*args, ok=True, script="caltrack.py"):
     p = subprocess.run([sys.executable, "-I", str(SCRIPTS / script), "--db", str(DB), *args],
                        capture_output=True, text=True)
     out = p.stdout + p.stderr

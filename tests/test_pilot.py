@@ -15,15 +15,15 @@ from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.update(CALORAI_DB=tempfile.mktemp(suffix=".db"), WHATSAPP_APP_SECRET="s3cret",
+os.environ.update(CALTRACK_DB=tempfile.mktemp(suffix=".db"), WHATSAPP_APP_SECRET="s3cret",
                   WHATSAPP_VERIFY_TOKEN="vt", WHATSAPP_TOKEN="x", WHATSAPP_PHONE_ID="1",
-                  CALORAI_COACHES="priya:pw1, rahul:pw2")
+                  CALTRACK_COACHES="priya:pw1, rahul:pw2")
 
 from fastapi.testclient import TestClient  # noqa: E402
 from langchain_core.messages import AIMessage  # noqa: E402
 from langgraph.graph import START, StateGraph  # noqa: E402
 
-from calorai import agent, db, nutrition, pilot  # noqa: E402
+from caltrack import agent, db, nutrition, pilot  # noqa: E402
 
 UID, n = "919800001234", 0
 sent: list[tuple[str, str]] = []

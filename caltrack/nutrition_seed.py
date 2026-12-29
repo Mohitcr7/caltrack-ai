@@ -1,6 +1,6 @@
-"""Hardcoded nutrition table, shared with the calorie-tracker skill.
+"""Hardcoded nutrition table, shared with the caltrack-ai skill.
 
-The 193 foods and 72 aliases live in skill/calorie-tracker/scripts/setup.py,
+The 193 foods and 72 aliases live in skill/caltrack-ai/scripts/setup.py,
 because the skill has to ship them inside one standalone script. The app loads
 that same file rather than keeping a second copy that would drift.
 
@@ -15,8 +15,8 @@ Fields: (display, unit, kcal, protein_g, carbs_g, fat_g, veg)
 import importlib.util
 from pathlib import Path
 
-_SETUP = Path(__file__).resolve().parent.parent / "skill" / "calorie-tracker" / "scripts" / "setup.py"
-_spec = importlib.util.spec_from_file_location("calorie_tracker_setup", _SETUP)
+_SETUP = Path(__file__).resolve().parent.parent / "skill" / "caltrack-ai" / "scripts" / "setup.py"
+_spec = importlib.util.spec_from_file_location("caltrack_setup", _SETUP)
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
 

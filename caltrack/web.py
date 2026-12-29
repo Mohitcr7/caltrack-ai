@@ -6,7 +6,7 @@ the interesting part: the agent's *state*. Totals, stored memories and which
 tools fired are what make the design legible, and none of them are visible in a
 chat transcript alone.
 
-    python -m calorai.web          # then open http://127.0.0.1:8000
+    python -m caltrack.web          # then open http://127.0.0.1:8000
 
 Endpoints:
     GET  /                 the page
@@ -32,10 +32,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from . import db, memory
 from .llm import active_providers
 
-app = FastAPI(title="CalorAI")
+app = FastAPI(title="CalTrack AI")
 
 STATIC = Path(__file__).parent / "static"
-UPLOADS = Path(tempfile.gettempdir()) / "calorai_uploads"
+UPLOADS = Path(tempfile.gettempdir()) / "caltrack_uploads"
 UPLOADS.mkdir(exist_ok=True)
 
 ALLOWED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
@@ -162,7 +162,7 @@ def main() -> None:
 
     db.connect()
     memory  # noqa: B018 -- imported for its side-effect-free availability in state()
-    print("CalorAI web UI  →  http://127.0.0.1:8000")
+    print("CalTrack AI web UI  →  http://127.0.0.1:8000")
     uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")
 
 

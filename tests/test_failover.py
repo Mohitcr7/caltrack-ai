@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from langchain_core.runnables import RunnableLambda  # noqa: E402
 
-from calorai.llm import TRANSIENT  # noqa: E402
+from caltrack.llm import TRANSIENT  # noqa: E402
 
 GREEN, RED, RESET = "\033[32m", "\033[31m", "\033[0m"
 _results: list[tuple[str, bool, str]] = []

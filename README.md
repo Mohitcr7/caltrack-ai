@@ -1,4 +1,4 @@
-# CalorAI — conversational meal logging agent
+# CalTrack AI — conversational meal logging agent
 
 A calorie tracker you talk to the way you'd text a friend. No forms, no
 dropdowns, no searching a database for "paratha (medium)". You say what you ate;
@@ -8,17 +8,17 @@ An unedited run, transcribed verbatim:
 
 ```
 you > had 2 parathas and chai for breakfast
-calorai > Logged: 2 parathas and chai = 525 kcal.
+caltrack > Logged: 2 parathas and chai = 525 kcal.
 
 you > actually that was 3 parathas not 2
-calorai > Got it, 3 parathas and chai — 735 kcal now.
+caltrack > Got it, 3 parathas and chai — 735 kcal now.
 
 you > samples/plate.jpg half of this was my brother's
-calorai > Logged: roti, dal, yogurt, veg curry and 2 laddus (your half)
+caltrack > Logged: roti, dal, yogurt, veg curry and 2 laddus (your half)
           = 437 kcal. You're at 1172 for the day.
 
 you > how am I doing on calories?
-calorai > You're at 1172 kcal for the day. Do you have a target?
+caltrack > You're at 1172 kcal for the day. Do you have a target?
 ```
 
 Note what didn't happen. The correction replaced the parathas rather than adding
@@ -62,7 +62,7 @@ tests pass. Latency measured and reported below. Known gaps are documented in
 Python 3.11+. Verified from a clean clone.
 
 ```bash
-git clone <this-repo> && cd calorie-tracker
+git clone <this-repo> && cd caltrack-ai
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
@@ -83,7 +83,7 @@ have a failover it doesn't have.
 Run it:
 
 ```bash
-.venv/bin/python -m calorai.cli
+.venv/bin/python -m caltrack.cli
 ```
 
 The banner prints which models are actually serving, so a single-provider run is
@@ -110,9 +110,9 @@ you > samples/plate.jpg half of this was my brother's
 CLI commands: `/today`, `/memory`, `/meals`, `/user <id>`, `/quit`.
 
 ```bash
-.venv/bin/python -m calorai.cli --user alice   # session isolation
-.venv/bin/python -m calorai.cli --timing       # per-turn latency
-.venv/bin/python -m calorai.cli --no-stream    # wait for the full reply
+.venv/bin/python -m caltrack.cli --user alice   # session isolation
+.venv/bin/python -m caltrack.cli --timing       # per-turn latency
+.venv/bin/python -m caltrack.cli --no-stream    # wait for the full reply
 ```
 
 ### Web UI
@@ -123,7 +123,7 @@ memories, and which tools fired on each turn — because none of that is visible
 in a transcript alone.
 
 ```bash
-.venv/bin/python -m calorai.web     # http://127.0.0.1:8000
+.venv/bin/python -m caltrack.web     # http://127.0.0.1:8000
 ```
 
 Attach photos with the paperclip or by dragging them onto the page. The user
@@ -141,7 +141,7 @@ Tests and measurement:
 
 ## Architecture
 
-![CalorAI system architecture — LangGraph pipeline, tool surface split by side effect, nutrition and memory resolution, and the Claude/Gemini provider layer](docs/architecture.svg)
+![CalTrack AI system architecture — LangGraph pipeline, tool surface split by side effect, nutrition and memory resolution, and the Claude/Gemini provider layer](docs/architecture.svg)
 
 The module layout behind that diagram:
 
@@ -216,7 +216,7 @@ wrong. Haiku is confidently incorrect, Sonnet is accurately unsure. My
 [trade-offs](#assumptions-and-trade-offs).
 
 **Nutrition data** comes from a 67-food hardcoded table
-([`nutrition_seed.py`](calorai/nutrition_seed.py)) weighted toward Indian home
+([`nutrition_seed.py`](caltrack/nutrition_seed.py)) weighted toward Indian home
 cooking, with an LLM estimate as fallback that writes back to the table so the
 same food is never estimated twice. Lookup is exact → alias → fuzzy → LLM.
 
@@ -253,7 +253,7 @@ enormous, slow, and *still* wrong about how many calories you've had today.
 runs a cheap extraction call over the turn. The user never waits for it.
 
 Writes are upserts on `(user_id, key)` against a **bounded key namespace** — 12
-keys, listed in [`memory.py`](calorai/memory.py). This is the mechanism that
+keys, listed in [`memory.py`](caltrack/memory.py). This is the mechanism that
 stops memory growing without limit: the tenth time someone mentions being
 vegetarian it overwrites one row rather than adding a tenth. The extractor is
 explicitly forbidden from storing episodic facts, and a confidence floor of 0.55
@@ -586,7 +586,7 @@ source to confirm rather than assuming, and the test pins it.
 
 ### Verified live, not just with stubs
 
-`CALORAI_PROVIDER=google` forces every role onto Gemini with Claude excluded
+`CALTRACK_PROVIDER=google` forces every role onto Gemini with Claude excluded
 entirely — confirmed first via `llm.have_anthropic()` reporting `False`, so this
 is provably not falling back to Claude by accident. `basic_log` and
 `correction_no_double_count` then ran end to end on Gemini alone:
@@ -642,7 +642,7 @@ no network call on the hot path. A user weighing food on a scale would find it
 frustrating.
 
 **Failover is now verified with a live Gemini call, and it needed two fixes to get
-there.** `CALORAI_PROVIDER=google`, `basic_log` and `correction_no_double_count`
+there.** `CALTRACK_PROVIDER=google`, `basic_log` and `correction_no_double_count`
 run entirely on Gemini: correct tool calls, correct totals (525 → 735, not 1155
 — no double-count on the provider that was never explicitly tested). See
 [Failover](#failover) for the two bugs a live key surfaced and what they cost.
@@ -710,7 +710,7 @@ In priority order.
 1. **Parallelise the image path.** 6.1s p50 is the weakest number here. Kick off
    nutrition resolution for likely candidates while vision is still running, and
    start the text turn on partial vision output. Realistically 1.5–2s.
-2. **Exercise the failover for real.** One forced `CALORAI_PROVIDER=google` run
+2. **Exercise the failover for real.** One forced `CALTRACK_PROVIDER=google` run
    across the eval suite. Right now I can prove the routing, not the quality.
 3. **Per-model confidence thresholds**, or replace the confidence gate with a
    behavioural one — ask when the *item list* is internally inconsistent rather

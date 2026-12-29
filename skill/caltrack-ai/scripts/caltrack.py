@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Calorie Tracker: meal log for an AI agent. Python 3.9+, standard library only.
+"""CalTrack AI: meal log for an AI agent. Python 3.9+, standard library only.
 
 Day totals are never stored and never computed by the model: every total is a
 SUM() over logged items, read fresh after each change, so a correction is one
 UPDATE and cannot double-count. Food data comes from setup.py, run once.
 
-    python3 calorie_tracker.py [--db PATH] <command> [args]
+    python3 caltrack.py [--db PATH] <command> [args]
 """
 
 import argparse
@@ -306,8 +306,8 @@ def cmd_recall(c, a):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Calorie tracker meal log. See SKILL.md.")
-    ap.add_argument("--db", default="~/.calorie-tracker/meals.db")
+    ap = argparse.ArgumentParser(description="CalTrack AI meal log. See SKILL.md.")
+    ap.add_argument("--db", default="~/.caltrack-ai/meals.db")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def cmd(name, fn, *args):
