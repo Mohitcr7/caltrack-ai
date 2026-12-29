@@ -12,18 +12,26 @@ the same one the rest of this repo tests.
 
 Menu names on Meta's side move around; the values you need do not.
 
-1. At developers.facebook.com, create an app of type **Business** and add the
-   **WhatsApp** product. You get a test number that can message up to 5
-   phone numbers you register. That is enough for steps 3 and 4.
+1. At developers.facebook.com, create an app with the use case **Connect with
+   customers through WhatsApp** and attach a business portfolio (create one if
+   asked). You get a test number that can message up to 5 phone numbers you
+   add under API setup. That is enough for section 3.
 2. Note the **Phone number ID** (WhatsApp, API setup) and the **App secret**
    (App settings, Basic).
 3. The token on the API setup page expires within a day. For the pilot, create
-   a **system user** in Business settings, give it the app, and generate a
-   token with `whatsapp_business_messaging` and `whatsapp_business_management`.
+   a **system user** in Business settings, assign it both the app and the
+   WhatsApp account with full control, and generate a token with
+   `business_management`, `whatsapp_business_messaging` and
+   `whatsapp_business_management`.
 4. Once the server is up (section 2), set the webhook under WhatsApp,
    Configuration: callback URL `https://<your-host>/whatsapp`, verify token
    = your `WHATSAPP_VERIFY_TOKEN`. Subscribe to the **messages** field.
-5. Before real clients: add a real number that is not already on WhatsApp
+5. Add the privacy policy URL
+   `https://github.com/Mohitcr7/caltrack-ai/blob/main/PRIVACY.md`
+   (App settings, Basic) and switch the app to
+   **Live**. In development mode the dashboard's test payloads arrive, but
+   Meta can hold back webhooks for real messages.
+6. Before real clients: add a real number that is not already on WhatsApp
    (a new SIM works), verify it by SMS, and set a display name. Meta reviews
    the name. Swap `WHATSAPP_PHONE_ID` to the new number's ID.
 
@@ -64,8 +72,11 @@ From one of the 5 registered phones, message the test number:
   Tapping it opens WhatsApp with the join message typed.
 - Coaches open `https://<your-host>/`: username is their code. Today, yesterday
   and the last 7 days are one click away.
-- Numbers that never joined get one fixed reply and cost nothing. Nothing is
-  stored and no model runs until a client replies YES.
+- Numbers that never joined get one fixed reply and cost nothing. Only their
+  message IDs are stored, and no model runs until a client replies YES.
+- Keep the promises in [PRIVACY.md](PRIVACY.md): delete all pilot data within
+  30 days of the pilot ending, keep backups at most 30 days, and use a paid
+  Gemini key (or none) so Google does not train on clients' messages.
 - Once a week, run `python -m caltrack.pilot report` on the server. It shows days
   logged in each client's weeks 1 to 4. The line that decides the pilot is
   "Week-4 active (3+ days logged)".

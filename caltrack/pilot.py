@@ -81,7 +81,9 @@ CONSENT = ("Welcome to {coach}'s meal-logging pilot.\n\n"
            "You tell me what you eat, in words or photos, and I log the calories and protein. "
            "{coach} can see your meals and daily totals. Your messages and photos are processed "
            "by an AI provider (Anthropic or Google) to work out what you ate. Photos are not kept.\n\n"
-           "Send \"delete my data\" at any time to erase everything.\n\nReply YES to start.")
+           "Send \"delete my data\" at any time to erase everything.\n\n"
+           "Privacy policy: https://github.com/Mohitcr7/caltrack-ai/blob/main/PRIVACY.md\n\n"
+           "Reply YES to confirm you are 18 or older and to start.")
 NEED_YES = "Reply YES to start, or send \"delete my data\" to leave."
 STARTED = "You're in! Tell me what you eat, like \"2 rotis and dal\", or send a photo of your plate."
 SWITCHED = "Done, {coach} can see your meals now."
