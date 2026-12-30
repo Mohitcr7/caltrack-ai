@@ -159,7 +159,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const MUTATORS = new Set(['log_meal','correct_item','scale_last_meal','delete_last_meal','remember','save_shortcut']);
+const MUTATORS = new Set(['log_meal','correct_item','scale_last_meal','move_last_meal','delete_last_meal','remember','save_shortcut']);
 let pendingImage = null, prevMemKeys = new Set(), busy = false;
 
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));

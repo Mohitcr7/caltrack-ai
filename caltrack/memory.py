@@ -141,7 +141,10 @@ def recall(user_id: str, query: str) -> str:
     for _, r in scored[:5]:
         line = f"{r['key']}: {r['value']}"
         if r["payload"]:
-            line += f"\n  template: {r['payload']}"
+            # Said here, right before the model answers, because the same rule in the
+            # system prompt was ignored in 1 of 10 runs ("Is this for breakfast?").
+            line += (f"\n  template: {r['payload']}\n  If they are saying they ate this, call log_meal "
+                     "with these items now. Ask nothing: leave meal_type as unknown if they did not say.")
         out.append(line)
     return "\n".join(out)
 

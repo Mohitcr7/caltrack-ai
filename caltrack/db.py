@@ -251,17 +251,34 @@ def get_meals(user_id: str, day: str | None = None, limit: int = 50) -> list[dic
     return out
 
 
-def find_recent_item(user_id: str, name_fragment: str, days_back: int = 1) -> dict | None:
-    """Locate the item a correction refers to: most recent fuzzy name match."""
-    since = today_str(-days_back)
+def _hours_ago(n: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(hours=n)).isoformat(timespec="seconds")
+
+
+def last_meal(user_id: str) -> dict | None:
+    """The meal "that" refers to: the last one recorded in 24 hours, whichever day it counts toward."""
+    row = connect().execute(
+        "SELECT * FROM meals WHERE user_id=? AND deleted=0 AND logged_at >= ?"
+        " ORDER BY logged_at DESC, rowid DESC LIMIT 1", (user_id, _hours_ago(24)),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def move_meal(meal_id: str, day: str) -> None:
+    with tx() as conn:
+        conn.execute("UPDATE meals SET meal_date=? WHERE id=?", (day, meal_id))
+
+
+def find_recent_item(user_id: str, name_fragment: str) -> dict | None:
+    """Locate the item a correction refers to: most recent fuzzy name match, recorded in 48 hours."""
     row = connect().execute(
         """
         SELECT i.*, m.meal_date FROM meal_items i JOIN meals m ON m.id = i.meal_id
-        WHERE m.user_id = ? AND m.deleted = 0 AND m.meal_date >= ?
+        WHERE m.user_id = ? AND m.deleted = 0 AND m.logged_at >= ?
           AND LOWER(i.name) LIKE ?
-        ORDER BY m.logged_at DESC LIMIT 1
+        ORDER BY m.logged_at DESC, i.rowid DESC LIMIT 1
         """,
-        (user_id, since, f"%{name_fragment.lower().strip()}%"),
+        (user_id, _hours_ago(48), f"%{name_fragment.lower().strip()}%"),
     ).fetchone()
     return dict(row) if row else None
 

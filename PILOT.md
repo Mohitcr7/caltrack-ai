@@ -55,7 +55,9 @@ not sleep: a sleeping host answers webhooks late and Meta retries or drops them.
      digits only, passwords 12 characters or more with no comma.
    - `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30`, so a deploy finishes answering
      messages it already accepted.
-   - `GEMINI_API_KEY` only if it is a paid key.
+   - `GEMINI_API_KEY` turns on voice notes, and a backup for when Anthropic is
+     down. Use a key with billing on: Google may train on what free keys send,
+     and PRIVACY.md says it does not. Without the key everything else works.
 4. Settings, Networking: generate a domain. That is `<your-host>`.
 5. Backups tab: turn on **Daily** (kept 6 days) and **Weekly** (kept 27 days).
    Leave Monthly off: it keeps copies 89 days and PRIVACY.md promises 30 at most.
@@ -71,9 +73,10 @@ To run a command on the server: `railway ssh -- python -m caltrack.pilot check`.
 From one of the 5 registered phones, message the test number:
 
 1. `join priya`: the consent notice arrives.
-2. `yes`, then `had 2 rotis and dal`, then a plate photo with a caption.
-3. Open `https://<your-host>/` and log in as `priya` with her password. Both
-   meals should be there. Set a calorie goal, then ask the bot `how much do I
+2. `yes`, then `had 2 rotis and dal`, then a plate photo with a caption, then
+   a voice note, then `had 2 dosas for dinner last night`.
+3. Open `https://<your-host>/` and log in as `priya` with her password. The
+   meals should be there, the dosas under Yesterday. Set a calorie goal, then ask the bot `how much do I
    have left?`.
 4. `delete my data`: the client disappears from the page.
 
@@ -83,6 +86,8 @@ From one of the 5 registered phones, message the test number:
   and the last 7 days are one click away.
 - Their join link is at the top of that page. Tapping it opens WhatsApp with
   the join message typed.
+- Clients can log late: "had 2 dosas last night" or "that was yesterday" goes on
+  the right day, up to 7 days back.
 - Coaches set each client's calorie and protein goals there. The bot counts
   down to them. Clients can change a goal by telling the bot.
 - Numbers that never joined get one fixed reply and cost nothing. Only their
@@ -106,6 +111,7 @@ From one of the 5 registered phones, message the test number:
 - One message is processed at a time, 3 to 8 seconds each. Fine for a few
   dozen clients; see the `ponytail:` note in `pilot.py` for the upgrade.
 - Each client gets 60 answered messages in 24 hours (`DAILY_CAP`).
-- Voice notes are not understood. The bot asks for text or a photo instead.
+- Voice notes need `GEMINI_API_KEY`. They were tested only with computer-made
+  voices in English and Hindi, not with real recordings in a noisy kitchen.
 - If the server crashes while answering, that message is lost and the client has
   to send it again. A normal deploy finishes its queue first.

@@ -27,7 +27,7 @@ meal at half portions, not a full meal plus a correction. And 735 + 437 = 1172
 exactly, because that total is a `SUM()` over the database rather than anything
 the model computed.
 
-**Status:** all six core features implemented. 15/15 evals pass, 6/6 failover
+**Status:** all six core features implemented. 19/19 evals pass, 6/6 failover
 tests pass. Latency measured and reported below. Known gaps are documented in
 [Assumptions and trade-offs](#assumptions-and-trade-offs) and
 [What I'd build next](#what-id-build-next) rather than left for you to find.
@@ -149,7 +149,7 @@ The module layout behind that diagram:
 cli.py       terminal loop, splits an image path out of the message
 agent.py     LangGraph state machine — the orchestrator
 prompts.py   system prompt assembly (local reads only, no model calls)
-tools.py     10 tools; the model's only way to touch data
+tools.py     11 tools; the model's only way to touch data
 vision.py    image → food names and portions (never calories)
 memory.py    facts / aliases, two-tier read, async write
 nutrition.py food name → macros (table first, LLM last)
@@ -179,7 +179,7 @@ A turn in full:
 3. `perceive` runs the vision model if there's a photo.
 4. `assistant` builds the system prompt from four local sources — static
    instructions, today's date, tier-1 memory, and today's running totals — then
-   calls the text model with 10 tools bound.
+   calls the text model with 11 tools bound.
 5. Tools execute; the loop returns to `assistant` for the reply.
 6. `_finish` persists the turn, then fires memory extraction on a background
    thread. The user already has their answer.
@@ -285,12 +285,12 @@ vegetarian."
 
 ## Tool design
 
-Ten tools, split by **side effect** rather than by topic.
+Eleven tools, split by **side effect** rather than by topic.
 
 | | Tools |
 |---|---|
 | **Create** | `log_meal` |
-| **Edit** | `correct_item`, `scale_last_meal`, `delete_last_meal` |
+| **Edit** | `correct_item`, `scale_last_meal`, `move_last_meal`, `delete_last_meal` |
 | **Read** | `today_summary`, `meals_on_day`, `lookup_nutrition` |
 | **Memory** | `recall_memory`, `remember`, `save_shortcut` |
 
@@ -523,13 +523,13 @@ If the cache economics were flatly negative I'd keep the content and drop the
 
 ## Evals
 
-`evals/run_evals.py` — **15/15 passing.**
+`evals/run_evals.py` — **19/19 passing.**
 
 **The suite is not deterministic, and you should expect an occasional red run.**
 Every case drives a real model, so a borderline judgement can land differently
 between runs. Observed rate while writing this: one failure across seven full
 runs, on a case that passed on every retry. I am reporting that rather than
-quoting a clean 15/15 and letting you discover it, because a suite that passes 6
+quoting a clean 19/19 and letting you discover it, because a suite that passes 6
 times in 7 is a different claim from one that passes always.
 
 The fix is not to loosen the assertions until everything is green — the
@@ -548,7 +548,7 @@ Each case runs against a clean slate for its own user, so multi-turn behaviour
 Covered: basic logging · correction without double-counting · fractional portions
 · under-specified input · totals and macro queries · memory writes · shortcut
 recall across sessions · teaching a shortcut · "same as yesterday" · photo ·
-photo + caption · vegetarian awareness · deletion · session isolation.
+photo + caption · late meals and moving a meal · goals · vegetarian awareness · deletion · session isolation.
 
 **One eval failure worth admitting.** The image case originally asserted only
 `meal_count(1)` — and it passed green while the vision model was reporting
@@ -664,9 +664,10 @@ behind.
 **Dates use server-local time.** No per-user timezone. Fine for a demo, wrong for
 a real WhatsApp product where "today" depends on where the user is.
 
-**No re-dating.** "That was yesterday not today" is unsupported; the agent says so
-plainly rather than pretending to have moved it. I'd rather it admit a missing
-capability than fake one.
+**Late meals go back 7 days at most.** "Had dosa last night" and "that was
+yesterday, not today" land on the right day. The model passes on the words
+("yesterday", "monday") and code works out the date, because an earlier version
+said "logged for yesterday" while filing the meal under today.
 
 **The sample photo is a stock image** — evenly lit, centred, unobstructed. Real
 WhatsApp food photos are half-eaten plates in bad light with a hand in frame. The
@@ -717,8 +718,8 @@ In priority order.
    than when a self-reported number is low.
 4. **Per-user timezones.** A day boundary that depends on the server is wrong for
    the product this is meant to be.
-5. **Re-dating and meal editing by reference** — "move that to yesterday", "the
-   dal at lunch, not dinner".
+5. **Meal editing by reference** — "the dal at lunch, not dinner". Today only the
+   last meal can be moved, scaled or removed.
 6. **Flake-resistant evals.** Cases that exercise a borderline judgement should
    run N times and require a pass rate, rather than passing or failing on a
    single sample of a nondeterministic system. Today one run is one sample.

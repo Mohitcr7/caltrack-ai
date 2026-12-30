@@ -32,12 +32,14 @@ Claude followed by a fresh, different reply from Gemini.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from functools import lru_cache
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from .config import (
@@ -144,13 +146,16 @@ def _claude(model: str, *, temperature: float, timeout: float,
 
 
 def _gemini(model: str, *, temperature: float, timeout: float,
-            max_tokens: int, thinking_budget: int | None) -> ChatGoogleGenerativeAI:
+            max_tokens: int, thinking_budget: int | None, attempts: int = 1) -> ChatGoogleGenerativeAI:
+    """`attempts` counts the first call. The library's default is 6, each with the full timeout:
+    a 20s limit was measured taking 150s, which breaks the worst cases promised in config.py."""
     kwargs = dict(
         model=model,
         google_api_key=GEMINI_API_KEY,
         temperature=temperature,
         max_output_tokens=max_tokens,
         timeout=timeout,
+        max_retries=attempts,
     )
     if thinking_budget is not None:
         kwargs["thinking_budget"] = thinking_budget
@@ -261,6 +266,7 @@ def extractor_llm() -> BaseChatModel:
     fallback = _gemini(
         FALLBACK_EXTRACTOR_MODEL, temperature=0.0, timeout=EXTRACTOR_TIMEOUT,
         max_tokens=512, thinking_budget=1,  # see config.py -- 0 is rejected on gemini-3.5
+        attempts=3,
     ) if have_google() else None
     return _compose(primary, fallback, "extractor")
 
@@ -299,6 +305,23 @@ def parse_json(text: str):
             except json.JSONDecodeError:
                 continue
     return None
+
+
+_TRANSCRIBE = """Write down this voice note word for word. The speaker is telling a meal logger
+what they ate, in English, Hindi, another Indian language or a mix. Write every language in
+English letters ("do roti aur dal"). Keep every food name and number exactly as said. Do not
+translate, answer or add anything. If nobody speaks, reply with only: NO_SPEECH"""
+
+
+def transcribe(audio: bytes, mime_type: str = "audio/ogg") -> str:
+    """A voice note as text, or "" if nobody speaks. Gemini only: Claude's API takes no audio."""
+    model = _gemini(FALLBACK_TEXT_MODEL, temperature=0.0, timeout=VISION_FALLBACK_TIMEOUT,
+                    max_tokens=1024, thinking_budget=TEXT_THINKING_BUDGET, attempts=2)
+    said = model.invoke([HumanMessage(content=[
+        {"type": "text", "text": _TRANSCRIBE},
+        {"type": "media", "mime_type": mime_type, "data": base64.b64encode(audio).decode()},
+    ])]).text.strip()
+    return "" if "NO_SPEECH" in said else said
 
 
 def quick_json(prompt: str):

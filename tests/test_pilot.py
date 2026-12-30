@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from langchain_core.messages import AIMessage  # noqa: E402
 from langgraph.graph import START, StateGraph  # noqa: E402
 
-from caltrack import agent, db, nutrition, pilot  # noqa: E402
+from caltrack import agent, db, llm, nutrition, pilot, tools  # noqa: E402
 
 UID, n = "919800001234", 0
 sent: list[tuple[str, str]] = []
@@ -59,6 +59,8 @@ def say(text="", kind="text", mid=None, uid=UID):
         msg["text"] = {"body": text}
     elif kind == "image":
         msg["image"] = {"id": "media1", "caption": text}
+    elif kind == "audio":
+        msg["audio"] = {"id": "media2", "mime_type": "audio/ogg; codecs=opus", "voice": True}
     body = json.dumps({"entry": [{"changes": [{"value": {"messages": [msg]}}]}]}).encode()
     sig = "sha256=" + hmac.new(b"s3cret", body, hashlib.sha256).hexdigest()
     before = len(sent)
@@ -90,6 +92,32 @@ def main() -> None:
     assert "not a valid tool" in out["messages"][-1].content and db.daily_totals("tester")["kcal"] == 630
     run({"messages": [call], "user_id": "tester", "photo_meal": False})
     assert db.daily_totals("tester")["kcal"] == 315, "outside photo turns the tool still works"
+
+    # past days: the tools do the date arithmetic, and "that meal" is the last one recorded
+    ago = lambda k: db.today_str(-k)  # noqa: E731
+    monday = date.today() - timedelta(date.today().weekday() or 7)
+    for said, day in (("", ago(0)), ("Yesterday", ago(1)), ("3 days ago", ago(3)), (ago(2), ago(2)),
+                      ("last Monday", monday.isoformat())):
+        assert tools._past_day(said) == day, said
+    tools.CURRENT_USER.set("late")
+    roti = [{"name": "roti", "quantity": 2}]
+    tools.log_meal.invoke({"items": roti})
+    out = tools.log_meal.invoke({"items": roti, "day": "yesterday"})
+    assert "counts toward yesterday" in out and "TODAY'S TOTAL AFTER THIS CHANGE" in out
+    kcal = lambda k: db.daily_totals("late", ago(k))["kcal"]  # noqa: E731
+    assert (kcal(0), kcal(1)) == (208, 208)
+    tools.scale_last_meal.invoke({"factor": 0.5})
+    assert (kcal(0), kcal(1)) == (208, 104), "'only ate half' means the meal just logged, not today's last"
+    tools.move_last_meal.invoke({"day": "3 days ago"})
+    tools.correct_item.invoke({"food": "roti", "new_quantity": 3})
+    assert (kcal(0), kcal(1), kcal(3)) == (208, 0, 312)
+    tools.delete_last_meal.invoke({})
+    assert (kcal(0), kcal(3)) == (208, 0)
+    for bad in ("tomorrow-ish", ago(-1), ago(8)):  # goes back to the model as an error, nothing is logged
+        call = AIMessage(content="", tool_calls=[{"name": "log_meal", "args": {"items": roti, "day": bad}, "id": "t2"}])
+        out = run({"messages": [call], "user_id": "late", "photo_meal": False})["messages"][-1]
+        assert out.status == "error" and "day" in out.content, out
+    assert db.connect().execute("SELECT COUNT(*) FROM meals WHERE user_id='late'").fetchone()[0] == 2
 
     # food matching: exact, alias, near-spelling; no substring guesses
     assert nutrition.lookup_local("kaju")["name"] == "cashews"
@@ -126,6 +154,26 @@ def main() -> None:
     assert calls[-1] == (UID, "half of this was my brother's", photo, True)
     assert not Path(photo).exists(), "photos are not kept"
     assert say(kind="sticker") == pilot.ONLY_TEXT
+
+    # voice notes: heard only with a Gemini key, and never used as a command to delete
+    llm.have_google = lambda: False
+    before = len(calls)
+    assert say(kind="audio") == pilot.ONLY_TEXT and len(calls) == before
+    llm.have_google = lambda: True
+    pilot.fetch = lambda media_id: (b"ogg:" + media_id.encode(), "audio/ogg; codecs=opus")
+    heard = {}
+    llm.transcribe = lambda audio: heard.get(audio, "")
+    assert say(kind="audio") == pilot.NO_SPEECH and len(calls) == before
+    heard[b"ogg:media2"] = "do roti aur dal"
+    assert say(kind="audio") == "Logged 2 rotis, 208 kcal." and calls.pop()[:3] == (UID, "do roti aur dal", None)
+    db.soft_delete_meal(db.last_meal(UID)["id"])
+    heard[b"ogg:media2"] = "delete my data"
+    assert say(kind="audio") == pilot.HOW_TO_DELETE
+
+    # a loosely worded deletion request gets the exact phrase, a food edit still reaches the agent
+    for ask in ("please delete all my data", "erase everything you have on me", "I want out, remove my account"):
+        assert say(ask) == pilot.HOW_TO_DELETE, ask
+    assert not pilot.ASKS_DELETE.search("remove the chai from my lunch") and db.last_meal(UID)
     assert say("boom") == pilot.FAILED
 
     # coach dashboard: login, own clients only, escaped food names

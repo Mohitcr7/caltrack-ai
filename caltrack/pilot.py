@@ -14,7 +14,8 @@ Flow
      Nothing else is stored and no model is called until they reply YES.
      Numbers that never joined get one fixed reply and cost nothing.
   3. After YES, each text or photo goes through agent.chat with the phone number
-     as user_id, and the reply goes back over the WhatsApp Cloud API.
+     as user_id, and the reply goes back over the WhatsApp Cloud API. With a
+     Gemini key, voice notes are turned into text first.
   4. The coach sees the client's day at / and can set calorie and protein goals.
   5. "delete my data" erases the client at any time.
 
@@ -56,7 +57,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request  # noqa: E402
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse  # noqa: E402
 from fastapi.security import HTTPBasic, HTTPBasicCredentials  # noqa: E402
 
-from . import agent, config, db  # noqa: E402  (config loads .env)
+from . import agent, config, db, llm  # noqa: E402  (config loads .env)
 
 log = logging.getLogger("caltrack.pilot")
 
@@ -85,20 +86,28 @@ NOT_JOINED = ("Hi! This number logs meals for clients of our pilot coaches. Open
 BAD_CODE = "I don't know that coach code. Check the link your coach sent you."
 CONSENT = ("Welcome to {coach}'s meal-logging pilot.\n\n"
            "You tell me what you eat, in words or photos, and I log the calories and protein. "
-           "{coach} can see your meals and daily totals and set your goals. Your messages and photos are processed "
-           "by an AI provider (Anthropic or Google) to work out what you ate. Photos are not kept.\n\n"
+           "{coach} can see your meals and daily totals and set your goals. Your messages, photos and voice notes "
+           "are processed by an AI provider (Anthropic or Google) to work out what you ate. Photos and recordings "
+           "are not kept.\n\n"
            "Send \"delete my data\" at any time to erase everything.\n\n"
            "Privacy policy: https://github.com/Mohitcr7/caltrack-ai/blob/main/PRIVACY.md\n\n"
            "Reply YES to confirm you are 18 or older and to start.")
 NEED_YES = "Reply YES to start, or send \"delete my data\" to leave."
-STARTED = "You're in! Tell me what you eat, like \"2 rotis and dal\", or send a photo of your plate."
+MEDIA = "a photo of your plate" + (" or a voice note" if llm.have_google() else "")  # Claude takes no audio
+STARTED = f"You're in! Tell me what you eat, like \"2 rotis and dal\", or send {MEDIA}."
 SWITCHED = "Done, {coach} can see your meals now."
 DELETED = "Done, everything I had about you is deleted. Send \"join\" and a coach code to start again."
-ONLY_TEXT = "I can read text and photos. Tell me what you ate, or send a photo of your plate."
+HOW_TO_DELETE = "To erase everything I have about you, send exactly this: delete my data"
+ONLY_TEXT = f"I can't read that kind of message. Tell me what you ate, or send {MEDIA}."
+NO_SPEECH = "I couldn't hear any words in that voice note. Please send it again, or type what you ate."
 TOO_MANY = (f"That's {DAILY_CAP} messages in 24 hours, which is the limit. Everything you logged is saved. "
             "Please carry on later.")
 FAILED = "Sorry, something went wrong on my side. Please send that again in a minute."
 YES = {"yes", "y", "ok", "okay", "agree", "i agree", "yes please"}
+# Anything worded like a deletion request gets the exact phrase. The agent can't erase an account
+# and told people to contact support, which the consent notice contradicts.
+ASKS_DELETE = re.compile(r"\b(delete|erase|remove|wipe)\b.*\b(my (\w+ )?(data|account|info|information|history)"
+                         r"|(about|on) me)\b")
 
 
 @contextlib.asynccontextmanager
@@ -179,9 +188,13 @@ def handle(msg: dict) -> None:
     send_text(uid, out)
 
 
+def _words(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", text.lower()).split())
+
+
 def reply(uid: str, msg: dict) -> str:
     text = ((msg.get("text") or {}).get("body") or (msg.get("image") or {}).get("caption") or "").strip()
-    words = " ".join(re.sub(r"[^a-z0-9 ]", " ", text.lower()).split())
+    words = _words(text)
     client = db.connect().execute(
         "SELECT coach, consented_at FROM pilot_clients WHERE user_id=?", (uid,)).fetchone()
 
@@ -218,15 +231,20 @@ def reply(uid: str, msg: dict) -> str:
                             (uid, since)).fetchone()[0] >= DAILY_CAP:
         return TOO_MANY
 
-    if msg.get("type") == "text":
-        return agent.chat(uid, text)
+    if (msg.get("audio") or {}).get("voice") and llm.have_google():
+        text = llm.transcribe(fetch(msg["audio"]["id"])[0])  # never written to disk
+        if not text:
+            return NO_SPEECH
+        words = _words(text)
+    if ASKS_DELETE.search(words):
+        return HOW_TO_DELETE
     if msg.get("type") == "image":
         photo = download(msg["image"]["id"])
         try:
             return agent.chat(uid, text, str(photo))
         finally:
             photo.unlink(missing_ok=True)  # the consent notice promises photos are not kept
-    return ONLY_TEXT
+    return agent.chat(uid, text) if text else ONLY_TEXT
 
 
 def _graph(url: str, payload: dict | None = None) -> bytes:
@@ -237,12 +255,18 @@ def _graph(url: str, payload: dict | None = None) -> bytes:
         return r.read()
 
 
-def download(media_id: str) -> Path:
+def fetch(media_id: str) -> tuple[bytes, str]:
+    """A photo or voice note, and its MIME type. The media URL needs the same bearer token."""
     meta = json.loads(_graph(f"{API}/{media_id}"))
-    suffix = {"image/png": ".png", "image/webp": ".webp"}.get(meta.get("mime_type"), ".jpg")
+    return _graph(meta["url"]), meta.get("mime_type", "")
+
+
+def download(media_id: str) -> Path:
+    data, mime = fetch(media_id)
+    suffix = {"image/png": ".png", "image/webp": ".webp"}.get(mime, ".jpg")
     fd, path = tempfile.mkstemp(prefix="wa-", suffix=suffix)
     with os.fdopen(fd, "wb") as fh:
-        fh.write(_graph(meta["url"]))  # the media URL needs the same bearer token
+        fh.write(data)
     return Path(path)
 
 
@@ -453,7 +477,10 @@ def check() -> int:
         except OSError as err:
             bad.append(f"could not reach Meta: {err}")
     if config.GEMINI_API_KEY:
-        print("Gemini failover is on. Use a paid key: PRIVACY.md says Google does not train on messages.")
+        print("Gemini is on: voice notes and failover. Use a paid key, because Google may train on what "
+              "free keys send and PRIVACY.md says it does not.")
+    else:
+        print("No GEMINI_API_KEY: voice notes get a \"please type it\" reply, and there is no failover.")
     print("\n".join(f"PROBLEM  {b}" for b in bad) or "Settings OK")
     return bool(bad)
 

@@ -260,6 +260,28 @@ CASES: list[Case] = [
         )],
     ),
 
+    Case(
+        name="late_log",
+        why="A meal from last night counts toward yesterday. It used to be filed under today, or refused.",
+        turns=[Turn(
+            text="had 2 dosas for dinner last night",
+            expect_db=[("on yesterday", lambda uid: db.daily_totals(uid, db.today_str(-1))["meals"] == 1),
+                       ("not on today", logged_nothing)],
+            expect_reply_any=["yesterday", "last night"],
+        )],
+    ),
+
+    Case(
+        name="move_to_yesterday",
+        why="'that was yesterday' moves the meal. Logging it again would count it twice.",
+        turns=[
+            Turn(text="had 2 samosas", expect_db=[("logged", meal_count(1))]),
+            Turn(text="sorry that was yesterday not today",
+                 expect_db=[("gone from today", logged_nothing),
+                            ("once on yesterday", lambda uid: db.daily_totals(uid, db.today_str(-1))["meals"] == 1)]),
+        ],
+    ),
+
     # The image cases assume samples/plate.jpg: an Indian thali holding a
     # chapati, a bowl of curd, a dark curry, a dry sabzi and two laddus.
     #

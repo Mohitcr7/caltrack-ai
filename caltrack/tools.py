@@ -7,9 +7,10 @@ picking between "log" and "lookup"; it is not corrupting the day's totals. So
 every operation that mutates a logged meal is its own narrow tool with a name
 that says exactly what it does to the data:
 
-    log_meal            creates a new meal
+    log_meal            creates a new meal, today or on a past day
     correct_item        changes a quantity on an existing item   <- never creates
     scale_last_meal     multiplies an existing meal
+    move_last_meal      changes the day an existing meal counts toward
     delete_last_meal    soft-deletes an existing meal
 
 That separation is the whole reason "actually that was 3 rotis not 2" cannot
@@ -33,10 +34,13 @@ the model cannot accidentally read or write another user's data.
 
 from __future__ import annotations
 
+import re
 from contextvars import ContextVar
+from datetime import date
+from typing import Annotated
 
 from langchain_core.tools import tool
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from . import db, memory, nutrition
 
@@ -47,7 +51,43 @@ def _uid() -> str:
     return CURRENT_USER.get()
 
 
-def _authoritative_total(uid: str) -> str:
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _past_day(when: str) -> str:
+    """'yesterday', 'monday', '3 days ago' or a date, as YYYY-MM-DD.
+
+    The model passes on what the user said; the date arithmetic happens here.
+    A ValueError goes back to the model as the tool's result.
+    """
+    said, today = when.lower().strip().removeprefix("last "), date.today()
+    if said in ("", "today", "yesterday"):
+        ago = int(said == "yesterday")
+    elif said in _WEEKDAYS:
+        ago = (today.weekday() - _WEEKDAYS.index(said)) % 7 or 7
+    elif m := re.fullmatch(r"(\d{1,3}) days? ago", said):
+        ago = int(m[1])
+    else:
+        try:
+            ago = (today - date.fromisoformat(said)).days
+        except ValueError:
+            raise ValueError("use today, yesterday, a weekday, 'N days ago' or YYYY-MM-DD") from None
+    if ago < 0:
+        raise ValueError("that day is in the future")
+    return db.today_str(-ago)
+
+
+def _this_week(day: str) -> str:
+    if day < db.today_str(-7):  # also catches a wrong year, which would make the meal vanish
+        raise ValueError("meals can only be logged up to 7 days back")
+    return day
+
+
+Day = Annotated[str, AfterValidator(_past_day)]
+RecentDay = Annotated[str, AfterValidator(_past_day), AfterValidator(_this_week)]
+
+
+def _authoritative_total(uid: str, day: str = "") -> str:
     """Post-mutation totals, worded to win against the copy in the system prompt.
 
     Both the system prompt and this string carry the day's totals, and they must
@@ -57,10 +97,17 @@ def _authoritative_total(uid: str) -> str:
     precedence explicitly and sits immediately before generation, where a small
     model actually reads it. Observed failure without this: the model invents a
     plausible number instead of quoting either one.
+
+    `day` is the day the changed meal counts toward, when that may not be today.
     """
+    past = ""
+    if day and day != db.today_str():
+        p = db.daily_totals(uid, day)
+        past = (f" This meal counts toward {'yesterday' if day == db.today_str(-1) else day}, not today; say so. "
+                f"That day is now at {p['kcal']:.0f} kcal, {p['protein_g']:.0f}g protein.")
     t = db.daily_totals(uid)
-    return (
-        f" DAY TOTAL AFTER THIS CHANGE (use exactly these numbers, they replace "
+    return past + (
+        f" TODAY'S TOTAL AFTER THIS CHANGE (use exactly these numbers, they replace "
         f"any totals given earlier in your instructions): {t['kcal']:.0f} kcal, "
         f"{t['protein_g']:.0f}g protein, {t['carbs_g']:.0f}g carbs, {t['fat_g']:.0f}g fat."
         + db.goal_progress(uid, t)
@@ -81,6 +128,8 @@ class LogMealArgs(BaseModel):
     items: list[FoodItem]
     meal_type: str = Field(default="unknown", description="breakfast, lunch, dinner, snack, or unknown")
     note: str = Field(default="", description="Anything worth keeping about this meal, e.g. 'shared, ate half'")
+    day: RecentDay = Field(default="", description="When they ate it, if not today: 'yesterday' (also for "
+                           "'last night'), a weekday like 'monday', or '3 days ago'. Leave blank for today.")
 
 
 # --------------------------------------------------------------------------
@@ -88,9 +137,10 @@ class LogMealArgs(BaseModel):
 # --------------------------------------------------------------------------
 
 @tool(args_schema=LogMealArgs)
-def log_meal(items: list[FoodItem], meal_type: str = "unknown", note: str = "") -> str:
-    """Log a NEW meal the user just ate. Do not use this to fix a meal already
-    logged -- use correct_item, scale_last_meal or delete_last_meal for that."""
+def log_meal(items: list[FoodItem], meal_type: str = "unknown", note: str = "", day: str = "") -> str:
+    """Log a NEW meal the user ate, today or on an earlier day. Do not use this to fix a
+    meal already logged -- use correct_item, scale_last_meal, move_last_meal or
+    delete_last_meal for that."""
     uid = _uid()
     resolved, lines = [], []
     for it in items:
@@ -112,8 +162,8 @@ def log_meal(items: list[FoodItem], meal_type: str = "unknown", note: str = "") 
     if not resolved:
         return "Nothing to log -- no foods were given."
 
-    db.insert_meal(uid, resolved, meal_type=meal_type, source="text", note=note)
-    return "Logged: " + "; ".join(lines) + "." + _authoritative_total(uid)
+    db.insert_meal(uid, resolved, meal_type=meal_type, source="text", note=note, meal_date=day)
+    return "Logged: " + "; ".join(lines) + "." + _authoritative_total(uid, day)
 
 
 @tool
@@ -129,7 +179,7 @@ def correct_item(food: str, new_quantity: float) -> str:
     db.update_item_quantity(item["id"], float(new_quantity))
     return (
         f"Updated {item['name']}: was {old:g}, now {new_quantity:g} {item['unit']}."
-        + _authoritative_total(uid)
+        + _authoritative_total(uid, item["meal_date"])
     )
 
 
@@ -138,26 +188,37 @@ def scale_last_meal(factor: float, reason: str = "") -> str:
     """Multiply every item in the most recent meal by a factor. Use for
     'half of that was my brother's' (0.5) or 'I only ate two thirds' (0.67)."""
     uid = _uid()
-    meals = db.get_meals(uid)
-    if not meals:
-        return "No meal logged today to adjust."
-    last = meals[-1]
-    db.scale_meal(last["meal_id"], float(factor))
+    last = db.last_meal(uid)
+    if not last:
+        return "No recent meal to adjust."
+    db.scale_meal(last["id"], float(factor))
     return (
         f"Scaled that meal to {factor:g}x{(' (' + reason + ')') if reason else ''}."
-        + _authoritative_total(uid)
+        + _authoritative_total(uid, last["meal_date"])
     )
+
+
+@tool
+def move_last_meal(day: RecentDay) -> str:
+    """Change which day the most recently logged meal counts toward. Use for 'that was
+    yesterday, not today'. day: 'today', 'yesterday', a weekday like 'monday', or '3 days ago'."""
+    uid = _uid()
+    last = db.last_meal(uid)
+    if not last:
+        return "No recent meal to move."
+    db.move_meal(last["id"], day)
+    return "Moved that meal." + _authoritative_total(uid, day)
 
 
 @tool
 def delete_last_meal() -> str:
     """Remove the most recently logged meal entirely."""
     uid = _uid()
-    meals = db.get_meals(uid)
-    if not meals:
-        return "Nothing logged today to remove."
-    db.soft_delete_meal(meals[-1]["meal_id"])
-    return "Removed that meal." + _authoritative_total(uid)
+    last = db.last_meal(uid)
+    if not last:
+        return "No recent meal to remove."
+    db.soft_delete_meal(last["id"])
+    return "Removed that meal." + _authoritative_total(uid, last["meal_date"])
 
 
 # --------------------------------------------------------------------------
@@ -178,11 +239,11 @@ def today_summary() -> str:
 
 
 @tool
-def meals_on_day(days_ago: int = 0) -> str:
-    """List what the user ate on a given day. days_ago=0 is today, 1 is
-    yesterday. Use this for 'same as yesterday' and 'what did I have Monday'."""
+def meals_on_day(day: Day) -> str:
+    """List what the user ate on a given day: 'today', 'yesterday', a weekday like
+    'monday', '3 days ago', or YYYY-MM-DD. Use this for 'same as yesterday' and
+    'what did I have Monday'."""
     uid = _uid()
-    day = db.today_str(-abs(int(days_ago)))
     meals = db.get_meals(uid, day)
     if not meals:
         return f"Nothing logged for {day}."
@@ -256,10 +317,10 @@ def save_shortcut(phrase: str, description: str, items: list[FoodItem]) -> str:
 
 
 ALL_TOOLS = [
-    log_meal, correct_item, scale_last_meal, delete_last_meal,
+    log_meal, correct_item, scale_last_meal, move_last_meal, delete_last_meal,
     today_summary, meals_on_day, lookup_nutrition,
     recall_memory, remember, save_shortcut,
 ]
 
 # A photo turn adds one meal and never edits an earlier one (see agent._assistant).
-PHOTO_TOOLS = [x for x in ALL_TOOLS if x not in (correct_item, scale_last_meal, delete_last_meal)]
+PHOTO_TOOLS = [x for x in ALL_TOOLS if x not in (correct_item, scale_last_meal, move_last_meal, delete_last_meal)]

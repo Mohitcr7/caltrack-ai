@@ -10,7 +10,8 @@ macchcr7@gmail.com.
 ## What we collect
 
 - Your WhatsApp phone number, and the coach code you sent to join.
-- What you send the bot: meal descriptions, photo captions, and anything you
+- What you send the bot: meal descriptions, photo captions, the text of your
+  voice notes, and anything you
   ask it to remember, such as your name, a calorie goal or "I'm vegetarian".
 - The meals it logs from those messages, with calories and protein, and your
   conversation history, which the bot uses to understand follow-ups like
@@ -18,6 +19,8 @@ macchcr7@gmail.com.
 - Calorie and protein goals your coach sets for you.
 - Photos of your meals. Each photo is used once to work out what is on the
   plate and deleted right after. Photos are not stored.
+- Voice notes. Each recording is used once to turn it into text. The text is
+  kept like any other message; the recording is not stored.
 - WhatsApp message IDs, kept so the same message is never processed twice.
 
 Before you reply YES, we store only your number and the coach code you sent.
@@ -40,6 +43,7 @@ do not sell your data, show you ads, or use it for marketing.
   sees your data.
 - **AI providers.** Your messages and photos go to Anthropic (Claude) to work
   out what you ate. If Anthropic is down, they go to Google (Gemini) instead.
+  Voice notes always go to Google first, to be turned into text.
   Both process them to produce a reply. Under the paid API terms this pilot
   uses, neither uses them to train its models.
 - **Meta.** Messages travel through Meta's WhatsApp Business Platform, which
