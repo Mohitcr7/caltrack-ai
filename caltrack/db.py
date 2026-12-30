@@ -15,7 +15,9 @@ Deletion is a soft delete on the meal row, which the totals query filters out.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -115,19 +117,21 @@ def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-_conn: sqlite3.Connection | None = None
+_local = threading.local()
 
 
 def connect() -> sqlite3.Connection:
-    """Process-wide connection. SQLite handles our concurrency fine at this size."""
-    global _conn
-    if _conn is None:
+    """This thread's connection. Tool calls, memory extraction and web requests run on
+    different threads, and one connection shared between them fails under load. WAL
+    mode lets them read while one writes; a second writer waits for the first."""
+    conn = getattr(_local, "conn", None)
+    if conn is None:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
-        _conn.row_factory = sqlite3.Row
-        _conn.executescript(SCHEMA)
-        _conn.commit()
-    return _conn
+        conn = _local.conn = sqlite3.connect(str(DB_PATH), timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.executescript(SCHEMA)
+        conn.commit()
+    return conn
 
 
 @contextmanager
@@ -139,17 +143,6 @@ def tx():
     except Exception:
         conn.rollback()
         raise
-
-
-def reset_db() -> None:
-    """Drop everything. Used by the eval harness, never at runtime."""
-    global _conn
-    if _conn is not None:
-        _conn.close()
-        _conn = None
-    if DB_PATH.exists():
-        DB_PATH.unlink()
-    connect()
 
 
 def delete_user(user_id: str) -> None:
@@ -345,6 +338,26 @@ def get_memory(user_id: str, key: str) -> dict | None:
 def delete_memory(user_id: str, key: str) -> None:
     with tx() as conn:
         conn.execute("DELETE FROM memories WHERE user_id=? AND key=?", (user_id, key))
+
+
+def goal_number(user_id: str, key: str) -> int | None:
+    """Goals are stored as sentences, because the model reads them as text. This is the number in one."""
+    m = re.search(r"\d[\d,]*\d", (get_memory(user_id, key) or {}).get("value", ""))
+    return int(m[0].replace(",", "")) if m else None
+
+
+def goal_progress(user_id: str, totals: dict[str, float]) -> str:
+    """" Goals: 1412 kcal left of 1800, 75g protein left of 90." or "" without goals.
+
+    Given only the goal, the model does the subtraction itself and gets it wrong.
+    """
+    parts = []
+    for key, total, unit in (("goal.calories", "kcal", " kcal"), ("goal.protein_g", "protein_g", "g protein")):
+        goal = goal_number(user_id, key)
+        if goal:
+            left = goal - round(totals[total])
+            parts.append(f"{abs(left)}{unit} {'left of' if left >= 0 else 'over'} {goal}")
+    return f" Goals: {', '.join(parts)}." if parts else ""
 
 
 # --------------------------------------------------------------------------

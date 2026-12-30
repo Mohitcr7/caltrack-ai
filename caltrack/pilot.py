@@ -1,6 +1,7 @@
 """WhatsApp pilot: clients log meals over WhatsApp, coaches see a dashboard.
 
     python -m caltrack.pilot           # serve on $PORT (default 8000)
+    python -m caltrack.pilot check     # test the settings against Meta and Anthropic
     python -m caltrack.pilot report    # week-by-week logging per client
 
 Deliberately separate from web.py. That demo UI reads and wipes any user named
@@ -14,7 +15,8 @@ Flow
      Numbers that never joined get one fixed reply and cost nothing.
   3. After YES, each text or photo goes through agent.chat with the phone number
      as user_id, and the reply goes back over the WhatsApp Cloud API.
-  4. "delete my data" erases the client at any time.
+  4. The coach sees the client's day at / and can set calorie and protein goals.
+  5. "delete my data" erases the client at any time.
 
 Environment
   WHATSAPP_TOKEN         Cloud API access token (a permanent system-user token)
@@ -33,6 +35,8 @@ import time
 os.environ.setdefault("TZ", "Asia/Kolkata")  # before anything computes "today"
 time.tzset()
 
+import contextlib  # noqa: E402
+import functools  # noqa: E402
 import hashlib  # noqa: E402
 import hmac  # noqa: E402
 import html  # noqa: E402
@@ -43,15 +47,16 @@ import re  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
 import threading  # noqa: E402
+import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
-from datetime import date, datetime, timedelta  # noqa: E402
+from datetime import date, datetime, timedelta, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-from fastapi import Depends, FastAPI, HTTPException, Request  # noqa: E402
-from fastapi.responses import HTMLResponse, PlainTextResponse  # noqa: E402
+from fastapi import Depends, FastAPI, Form, HTTPException, Request  # noqa: E402
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse  # noqa: E402
 from fastapi.security import HTTPBasic, HTTPBasicCredentials  # noqa: E402
 
-from . import agent, db  # noqa: E402  (db import loads .env via config)
+from . import agent, config, db  # noqa: E402  (config loads .env)
 
 log = logging.getLogger("caltrack.pilot")
 
@@ -62,6 +67,7 @@ VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
 APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "")
 COACHES = {code.strip().lower(): pw.strip() for code, _, pw in
            (p.partition(":") for p in os.getenv("CALTRACK_COACHES", "").split(",")) if pw.strip()}
+DAILY_CAP = 60  # answered messages per client in 24 hours, so one phone can't run up the AI bill
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pilot_clients (
@@ -79,7 +85,7 @@ NOT_JOINED = ("Hi! This number logs meals for clients of our pilot coaches. Open
 BAD_CODE = "I don't know that coach code. Check the link your coach sent you."
 CONSENT = ("Welcome to {coach}'s meal-logging pilot.\n\n"
            "You tell me what you eat, in words or photos, and I log the calories and protein. "
-           "{coach} can see your meals and daily totals. Your messages and photos are processed "
+           "{coach} can see your meals and daily totals and set your goals. Your messages and photos are processed "
            "by an AI provider (Anthropic or Google) to work out what you ate. Photos are not kept.\n\n"
            "Send \"delete my data\" at any time to erase everything.\n\n"
            "Privacy policy: https://github.com/Mohitcr7/caltrack-ai/blob/main/PRIVACY.md\n\n"
@@ -89,10 +95,22 @@ STARTED = "You're in! Tell me what you eat, like \"2 rotis and dal\", or send a 
 SWITCHED = "Done, {coach} can see your meals now."
 DELETED = "Done, everything I had about you is deleted. Send \"join\" and a coach code to start again."
 ONLY_TEXT = "I can read text and photos. Tell me what you ate, or send a photo of your plate."
+TOO_MANY = (f"That's {DAILY_CAP} messages in 24 hours, which is the limit. Everything you logged is saved. "
+            "Please carry on later.")
 FAILED = "Sorry, something went wrong on my side. Please send that again in a minute."
 YES = {"yes", "y", "ok", "okay", "agree", "i agree", "yes please"}
 
-app = FastAPI(title="CalTrack AI pilot", docs_url=None, redoc_url=None, openapi_url=None)
+
+@contextlib.asynccontextmanager
+async def _finish_queue(_app: FastAPI):
+    """On a redeploy, answer what is queued: Meta already got a 200 and won't resend it."""
+    yield
+    _inbox.join()
+    agent.memory.drain()
+
+
+app = FastAPI(title="CalTrack AI pilot", docs_url=None, redoc_url=None, openapi_url=None,
+              lifespan=_finish_queue)
 
 
 # --------------------------------------------------------------------------
@@ -153,6 +171,7 @@ def handle(msg: dict) -> None:
             return  # Meta re-sent a message we already answered
     uid = msg["from"]
     try:
+        show_typing(msg["id"])
         out = reply(uid, msg)
     except Exception:
         log.exception("turn failed for message %s", msg["id"])
@@ -167,6 +186,7 @@ def reply(uid: str, msg: dict) -> str:
         "SELECT coach, consented_at FROM pilot_clients WHERE user_id=?", (uid,)).fetchone()
 
     if words == "delete my data":
+        agent.memory.drain()  # a memory still being written would land after the delete
         db.delete_user(uid)
         with db.tx() as c:
             c.execute("DELETE FROM pilot_clients WHERE user_id=?", (uid,))
@@ -192,6 +212,11 @@ def reply(uid: str, msg: dict) -> str:
         with db.tx() as c:
             c.execute("UPDATE pilot_clients SET consented_at=? WHERE user_id=?", (db._now(), uid))
         return STARTED
+
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+    if db.connect().execute("SELECT COUNT(*) FROM messages WHERE user_id=? AND role='user' AND created_at>?",
+                            (uid, since)).fetchone()[0] >= DAILY_CAP:
+        return TOO_MANY
 
     if msg.get("type") == "text":
         return agent.chat(uid, text)
@@ -224,6 +249,27 @@ def download(media_id: str) -> Path:
 def send_text(to: str, body: str) -> None:
     _graph(f"{API}/{PHONE_ID}/messages", {"messaging_product": "whatsapp", "to": to,
                                           "type": "text", "text": {"body": body[:4096]}})
+
+
+def show_typing(message_id: str) -> None:
+    """Blue ticks and "typing..." while the agent works. Cosmetic, so a failure is only logged."""
+    try:
+        _graph(f"{API}/{PHONE_ID}/messages", {"messaging_product": "whatsapp", "status": "read",
+                                              "message_id": message_id, "typing_indicator": {"type": "text"}})
+    except OSError as err:
+        log.warning("typing indicator failed: %s", err)
+
+
+@functools.lru_cache
+def _number() -> dict:
+    """The WhatsApp number behind PHONE_ID. The proof makes Meta reject a wrong app secret here."""
+    proof = hmac.new(APP_SECRET.encode(), TOKEN.encode(), hashlib.sha256).hexdigest()
+    return json.loads(_graph(f"{API}/{PHONE_ID}?fields=display_phone_number,verified_name,"
+                             f"webhook_configuration&appsecret_proof={proof}"))
+
+
+def join_link(coach: str) -> str:
+    return f"https://wa.me/{re.sub(r'[^0-9]', '', _number()['display_phone_number'])}?text=join%20{coach}"
 
 
 # --------------------------------------------------------------------------
@@ -263,6 +309,35 @@ def _label(uid: str) -> str:
     return f"{name['value']} (…{uid[-4:]})" if name else f"…{uid[-4:]}"
 
 
+def _ref(uid: str) -> str:
+    """Names a client in the goal form. Coaches are promised only the number's last 4 digits."""
+    return hmac.new(APP_SECRET.encode(), uid.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+GOALS = {"goal.calories": "Daily calorie goal: {} kcal, set by their coach",
+         "goal.protein_g": "Daily protein goal: {} g, set by their coach"}
+
+
+@app.post("/goal")
+def set_goal(request: Request, coach: str = Depends(_coach), ref: str = Form(),
+             kcal: int | None = Form(None, ge=800, le=6000),
+             protein: int | None = Form(None, ge=20, le=400)) -> RedirectResponse:
+    # browsers attach the saved login to forms on other sites too; refuse those
+    if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+        raise HTTPException(403)
+    uid = next((c["user_id"] for c in _clients(coach) if _ref(c["user_id"]) == ref), None)
+    if uid is None:
+        raise HTTPException(404)
+    for (key, sentence), value in zip(GOALS.items(), (kcal, protein)):
+        if value == db.goal_number(uid, key):
+            continue
+        if value:
+            db.upsert_memory(uid, key, sentence.format(value), confidence=1.0)
+        else:
+            db.delete_memory(uid, key)
+    return RedirectResponse("/", status_code=303)
+
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard(coach: str = Depends(_coach), days_ago: int = 0) -> str:
     days_ago = min(max(days_ago, 0), 6)
@@ -273,27 +348,41 @@ def dashboard(coach: str = Depends(_coach), days_ago: int = 0) -> str:
         uid = cl["user_id"]
         logged = _logged_days(uid, db.today_str(-6))
         t = db.daily_totals(uid, day)
-        goal = db.get_memory(uid, "goal.calories")
-        target = e(" of " + goal["value"]) if goal else ""
+        kcal_goal, protein_goal = (db.goal_number(uid, key) for key in GOALS)
         avg = f"{sum(logged.values()) / len(logged):.0f}" if logged else "–"
         meals = "<br>".join(
             e(f"{m['meal_type'].replace('unknown', 'meal')}: " + ", ".join(f"{i['quantity']:g} × {i['name']}" for i in m["items"])
               + f" ({sum(i['kcal'] for i in m['items']):.0f} kcal)")
             for m in db.get_meals(uid, day)) or "<span class=muted>nothing logged</span>"
-        rows.append(f"<tr><td>{e(_label(uid))}</td><td>{t['kcal']:.0f}{target}</td>"
-                    f"<td>{t['protein_g']:.0f} g</td><td>{len(logged)} of 7</td><td>{avg}</td>"
-                    f"<td>{e(max(logged, default='not in 7 days'))}</td><td>{meals}</td></tr>")
+        rows.append(f"<tr><td>{e(_label(uid))}</td>"
+                    f"<td>{t['kcal']:.0f}{f' of {kcal_goal}' if kcal_goal else ''}</td>"
+                    f"<td>{t['protein_g']:.0f}{f' of {protein_goal}' if protein_goal else ''} g</td>"
+                    f"<td>{len(logged)} of 7</td><td>{avg}</td>"
+                    f"<td>{e(max(logged, default='not in 7 days'))}</td><td>{meals}</td>"
+                    f"<td><form method=post action=/goal><input type=hidden name=ref value={_ref(uid)}>"
+                    f"<label>kcal <input type=number name=kcal min=800 max=6000 value='{kcal_goal or ''}'></label> "
+                    f"<label>protein g <input type=number name=protein min=20 max=400 value='{protein_goal or ''}'>"
+                    f"</label> <button>Save</button></form></td></tr>")
+    try:
+        link = join_link(coach)
+        invite = f"<p>Invite a client: <a href='{e(link)}'>{e(link)}</a></p>"
+    except (OSError, KeyError):
+        invite = ""  # Meta unreachable; the page still works
     tabs = " · ".join(f"<a href='?days_ago={d}'{' class=on' if d == days_ago else ''}>"
                       f"{['Today', 'Yesterday'][d] if d < 2 else db.today_str(-d)}</a>" for d in range(7))
     return f"""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width">
 <title>{e(coach.title())}'s clients</title>
 <style>body{{font:15px system-ui;margin:24px}}table{{border-collapse:collapse;width:100%}}
 td,th{{border-bottom:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}}
-.muted{{color:#888}}a{{margin-right:4px}}a.on{{font-weight:700;color:inherit;text-decoration:none}}</style>
-<h1>{e(coach.title())}'s clients</h1><p>{tabs}</p>
+.muted{{color:#888}}input{{width:5em;font:inherit}}label{{white-space:nowrap}}a{{margin-right:4px}}a.on{{font-weight:700;color:inherit;text-decoration:none}}
+@media(max-width:700px){{tr{{display:block;border-bottom:1px solid #ddd;padding:12px 0}}tr:has(th){{display:none}}
+td{{display:block;border:0;padding:2px 0}}td:first-child{{font-weight:700}}td:nth-child(2)::before{{content:"kcal: "}}
+td:nth-child(3)::before{{content:"Protein: "}}td:nth-child(4)::before{{content:"Days logged: "}}
+td:nth-child(5)::before{{content:"Avg kcal on logged days: "}}td:nth-child(6)::before{{content:"Last logged: "}}td:nth-child(8)::before{{content:"Goals: "}}}}</style>
+<h1>{e(coach.title())}'s clients</h1>{invite}<p>{tabs}</p>
 <table><tr><th>Client</th><th>kcal {e(day)}</th><th>Protein</th><th>Days logged, last 7</th>
-<th>Avg kcal on logged days</th><th>Last logged</th><th>Meals {e(day)}</th></tr>
-{''.join(rows) or '<tr><td colspan=7 class=muted>No clients yet. Share your join link.</td></tr>'}
+<th>Avg kcal on logged days</th><th>Last logged</th><th>Meals {e(day)}</th><th>Daily goals</th></tr>
+{''.join(rows) or '<tr><td colspan=8 class=muted>No clients yet. Share your join link.</td></tr>'}
 </table>"""
 
 
@@ -322,14 +411,61 @@ def report(today: date | None = None) -> str:
     return "\n".join(lines)
 
 
+def problems() -> list[str]:
+    """Settings that would break the pilot or lose its data. The server won't start with any."""
+    out = [f"{k} is not set" for k in ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_ID", "WHATSAPP_VERIFY_TOKEN",
+                                       "WHATSAPP_APP_SECRET") if not os.getenv(k)]
+    if not config.ANTHROPIC_API_KEY:
+        out.append("ANTHROPIC_API_KEY is not set")
+    if not COACHES:
+        out.append("CALTRACK_COACHES is not set, or has no code:password pair")
+    for code, pw in COACHES.items():
+        if not re.fullmatch("[a-z0-9]+", code):
+            out.append(f"coach code {code!r}: letters and digits only, or \"join {code}\" won't match")
+        if len(pw) < 12:
+            out.append(f"coach {code!r}: password needs 12 or more characters")
+    volume = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    if os.getenv("RAILWAY_PROJECT_ID") and not (volume and db.DB_PATH.is_relative_to(volume)):
+        out.append(f"{db.DB_PATH} is not on a Railway volume, so every deploy would erase it")
+    return out
+
+
+def check() -> int:
+    """Print what is wrong with the setup, or the join links if nothing is. Returns the exit code."""
+    bad = problems()
+    if config.ANTHROPIC_API_KEY:
+        import anthropic
+        try:
+            anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY).models.list(limit=1)  # free; proves the key works
+        except anthropic.AnthropicError as err:
+            bad.append(f"Anthropic rejected ANTHROPIC_API_KEY: {err}")
+    if TOKEN and PHONE_ID and APP_SECRET:
+        try:
+            n = _number()
+            hook = n.get("webhook_configuration", {}).get("application")
+            print(f"WhatsApp number: {n['display_phone_number']} ({n.get('verified_name')})")
+            print(f"Webhook: {hook or 'not set yet, see PILOT.md section 1, step 4'}")
+            for coach in COACHES:
+                print(f"Join link for {coach}: {join_link(coach)}")
+        except urllib.error.HTTPError as err:
+            bad.append("Meta rejected WHATSAPP_TOKEN, WHATSAPP_PHONE_ID or WHATSAPP_APP_SECRET: "
+                       + json.loads(err.read()).get("error", {}).get("message", str(err)))
+        except OSError as err:
+            bad.append(f"could not reach Meta: {err}")
+    if config.GEMINI_API_KEY:
+        print("Gemini failover is on. Use a paid key: PRIVACY.md says Google does not train on messages.")
+    print("\n".join(f"PROBLEM  {b}" for b in bad) or "Settings OK")
+    return bool(bad)
+
+
 def main() -> None:
     if sys.argv[1:] == ["report"]:
         print(report())
         return
-    missing = [k for k in ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_ID", "WHATSAPP_VERIFY_TOKEN",
-                           "WHATSAPP_APP_SECRET", "CALTRACK_COACHES") if not os.getenv(k)]
-    if missing:
-        sys.exit("Missing settings: " + ", ".join(missing))
+    if sys.argv[1:] == ["check"]:
+        sys.exit(check())
+    if bad := problems():
+        sys.exit("Not starting:\n" + "\n".join(bad))
     import uvicorn
     logging.basicConfig(level=logging.INFO)
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8000")))

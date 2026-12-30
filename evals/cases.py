@@ -102,6 +102,12 @@ def seed_yesterday(uid: str) -> None:
     )
 
 
+def seed_goals(uid: str) -> None:
+    """Goals worded the way a coach's dashboard form stores them."""
+    db.upsert_memory(uid, "goal.calories", "Daily calorie goal: 1800 kcal, set by their coach")
+    db.upsert_memory(uid, "goal.protein_g", "Daily protein goal: 90 g, set by their coach")
+
+
 def seed_usual(uid: str) -> None:
     memory.save_alias(
         uid, "my usual", "2 parathas and a chai",
@@ -189,6 +195,18 @@ CASES: list[Case] = [
             Turn(text="how much protein have I had today?",
                  expect_reply_any=["3", "protein"],
                  expect_db=[("no phantom meal", meal_count(1))]),
+        ],
+    ),
+
+    Case(
+        name="goal_remaining",
+        why="What is left of a goal is computed in code. The model used to subtract, and got it wrong.",
+        setup=seed_goals,
+        turns=[
+            Turn(text="had 3 rotis and a cup of dal"),
+            Turn(text="how much protein do I have left today?",
+                 expect_db=[("query did not log anything new", meal_count(1))],
+                 expect_reply_any=["72"]),
         ],
     ),
 

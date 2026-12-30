@@ -298,9 +298,9 @@ def _dynamic_context(user_id: str) -> str:
             f"this turn -- quote these, never recompute them): "
             f"{t['kcal']:.0f} kcal, {t['protein_g']:.0f}g protein, "
             f"{t['carbs_g']:.0f}g carbs, {t['fat_g']:.0f}g fat, "
-            f"across {t['meals']} meal(s)."
+            f"across {t['meals']} meal(s)." + db.goal_progress(user_id, t)
         )
     else:
-        parts.append("\nNothing logged yet today.")
+        parts.append("\nNothing logged yet today." + db.goal_progress(user_id, t))
 
     return "\n".join(parts)

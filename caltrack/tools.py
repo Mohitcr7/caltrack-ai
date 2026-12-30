@@ -63,6 +63,7 @@ def _authoritative_total(uid: str) -> str:
         f" DAY TOTAL AFTER THIS CHANGE (use exactly these numbers, they replace "
         f"any totals given earlier in your instructions): {t['kcal']:.0f} kcal, "
         f"{t['protein_g']:.0f}g protein, {t['carbs_g']:.0f}g carbs, {t['fat_g']:.0f}g fat."
+        + db.goal_progress(uid, t)
     )
 
 
@@ -169,18 +170,11 @@ def today_summary() -> str:
     Use this for 'how am I doing', 'how much protein have I had', 'calories today'."""
     uid = _uid()
     t = db.daily_totals(uid)
-    out = (
+    return (
         f"Today: {t['kcal']:.0f} kcal, {t['protein_g']:.0f}g protein, "
         f"{t['carbs_g']:.0f}g carbs, {t['fat_g']:.0f}g fat across {t['meals']} meal(s)."
+        + db.goal_progress(uid, t)
     )
-    for key, label, unit in (
-        ("goal.protein_g", "protein", "g"),
-        ("goal.calories", "calorie", " kcal"),
-    ):
-        goal = db.get_memory(uid, key)
-        if goal:
-            out += f" ({label} target on file: {goal['value']})"
-    return out
 
 
 @tool

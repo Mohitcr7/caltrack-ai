@@ -1,6 +1,6 @@
 # CalTrack AI pilot: privacy policy
 
-Last updated: 29 December 2026
+Last updated: 30 December 2026
 
 This policy covers the CalTrack AI pilot on WhatsApp. You message a WhatsApp
 number with what you eat, the bot logs calories and protein, and your coach
@@ -15,6 +15,7 @@ macchcr7@gmail.com.
 - The meals it logs from those messages, with calories and protein, and your
   conversation history, which the bot uses to understand follow-ups like
   "make that 2".
+- Calorie and protein goals your coach sets for you.
 - Photos of your meals. Each photo is used once to work out what is on the
   plate and deleted right after. Photos are not stored.
 - WhatsApp message IDs, kept so the same message is never processed twice.
@@ -34,8 +35,8 @@ do not sell your data, show you ads, or use it for marketing.
 
 - **Your coach.** The coach whose code you joined with sees your name (if you
   told the bot), the last 4 digits of your number, your meals, daily totals,
-  your goal (if you set one) and how many days you logged. Coaches do not see
-  your chat with the bot. If you join a different coach, only the new coach
+  your goals and how many days you logged. Coaches can set your goals. They do
+  not see your chat with the bot. If you join a different coach, only the new coach
   sees your data.
 - **AI providers.** Your messages and photos go to Anthropic (Claude) to work
   out what you ate. If Anthropic is down, they go to Google (Gemini) instead.

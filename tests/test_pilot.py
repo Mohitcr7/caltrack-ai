@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -29,6 +30,15 @@ UID, n = "919800001234", 0
 sent: list[tuple[str, str]] = []
 calls: list[tuple] = []
 pilot.send_text = lambda to, body: sent.append((to, body))
+graph: list[tuple] = []
+
+
+def fake_graph(url, payload=None):
+    graph.append((url, payload))
+    return b'{"display_phone_number": "+91 98000 05678", "verified_name": "CalTrack AI"}'
+
+
+pilot._graph = fake_graph
 web = TestClient(pilot.app)
 
 
@@ -86,6 +96,11 @@ def main() -> None:
     assert nutrition.lookup_local("samosas")["name"].startswith("samosa")
     assert nutrition.lookup_local("eggplant curry") is None
 
+    # tool calls, memory extraction and the dashboard use the database at the same time
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(lambda i: db.upsert_memory("tester", f"k{i}", "v"), range(400)))
+    assert len(db.get_memories("tester", limit=1000)) == 400
+
     # webhook handshake and signature
     assert web.get("/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": "vt",
                                         "hub.challenge": "42"}).text == "42"
@@ -102,6 +117,7 @@ def main() -> None:
 
     assert say("had 2 rotis", mid="dup") == "Logged 2 rotis, 208 kcal."
     assert calls[-1][:3] == (UID, "had 2 rotis", None)
+    assert graph[-1][1]["message_id"] == "dup" and graph[-1][1]["typing_indicator"] == {"type": "text"}
     assert say("had 2 rotis", mid="dup") is None, "a retried webhook is answered once"
 
     photo = tempfile.mktemp(suffix=".jpg")
@@ -122,6 +138,44 @@ def main() -> None:
     assert "nothing logged" in web.get("/", params={"days_ago": 1}, auth=("priya", "pw1")).text
     assert "Last logged" in page and date.today().isoformat() in page
 
+    # join link, and goals: own clients only, no full phone number in the page, no cross-site posts
+    assert "https://wa.me/919800005678?text=join%20priya" in page and UID not in page
+    goal = {"ref": pilot._ref(UID), "kcal": "1800", "protein": "90"}
+    post = lambda data, auth=("priya", "pw1"), **h: web.post(  # noqa: E731
+        "/goal", data=data, auth=auth, headers=h, follow_redirects=False).status_code
+    assert post(goal, auth=("rahul", "pw2")) == 404 and post(goal, auth=("priya", "no")) == 401
+    assert post(goal, **{"sec-fetch-site": "cross-site"}) == 403
+    assert post({**goal, "kcal": "300"}) == 422, "no starvation goals"
+    assert not db.get_memory(UID, "goal.calories")
+    assert post(goal, **{"sec-fetch-site": "same-origin"}) == 303
+    page = web.get("/", auth=("priya", "pw1")).text
+    assert ">416 of 1800<" in page and "of 90 g" in page
+    assert "1800 kcal" in agent.memory.tier1_context(UID), "the agent sees the coach's goal"
+    progress = " Goals: 1384 kcal left of 1800, 78g protein left of 90."
+    assert db.goal_progress(UID, db.daily_totals(UID)) == progress, "subtraction is done in code, not by the model"
+    assert progress in agent.build_system_prompt(UID)
+    assert "200 kcal over 1800" in db.goal_progress(UID, {"kcal": 2000, "protein_g": 0})
+    db.upsert_memory(UID, "goal.calories", "aims for about 1,500 a day")  # the client changed it by chat
+    assert post({**goal, "kcal": "1500", "protein": ""}) == 303
+    assert db.get_memory(UID, "goal.calories")["value"].startswith("aims"), "an unchanged goal is left alone"
+    assert not db.get_memory(UID, "goal.protein_g"), "an emptied goal is removed"
+
+    # daily cap: stops model calls, not deletion
+    for _ in range(pilot.DAILY_CAP):
+        db.append_message(UID, "user", "hi")
+    before = len(calls)
+    assert say("had 2 rotis") == pilot.TOO_MANY and len(calls) == before
+
+    # settings the server refuses to start with
+    bad = "\n".join(pilot.problems())
+    assert "'priya': password needs 12" in bad and "volume" not in bad
+    pilot.COACHES["anita-rao"] = "long-enough-password"
+    os.environ["RAILWAY_PROJECT_ID"] = "p"
+    bad = "\n".join(pilot.problems())
+    assert "'anita-rao': letters and digits" in bad and "every deploy would erase it" in bad
+    os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = str(db.DB_PATH.parent)
+    assert "erase" not in "\n".join(pilot.problems())
+
     # switching coach keeps consent; report counts week 4 only once it has passed
     assert say("join rahul") == pilot.SWITCHED.format(coach="Rahul")
     assert "…1234" in web.get("/", auth=("rahul", "pw2")).text
@@ -136,6 +190,11 @@ def main() -> None:
         assert not c.execute(f"SELECT 1 FROM {table} WHERE user_id=?", (UID,)).fetchone(), table
     assert not c.execute("SELECT 1 FROM meal_items WHERE meal_id NOT IN (SELECT id FROM meals)").fetchone()
     assert say("had 2 rotis") == pilot.NOT_JOINED
+
+    # a redeploy answers what is already queued
+    with web:
+        pilot._inbox.put({"id": "last", "from": UID, "type": "text", "text": {"body": "hi"}})
+    assert sent[-1] == (UID, pilot.NOT_JOINED) and pilot._inbox.unfinished_tasks == 0
     print("pilot checks passed")
 
 
