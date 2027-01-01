@@ -45,6 +45,7 @@ Rules:
 - Name foods in plain, common terms a person would use ("paratha", "dal",
   "rice", "chicken curry"). Prefer the specific name when you are sure of it
   ("aloo paratha"), the general one when you are not ("paratha").
+- One food per name, never "x or y": if you are torn, give the likelier one.
 - Estimate quantity in natural counting units: piece, cup, bowl, plate, slice,
   glass, serving.
 - Do NOT estimate calories or macros. Only identify food and amount.

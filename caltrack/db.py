@@ -71,6 +71,15 @@ CREATE TABLE IF NOT EXISTS foods (
     source      TEXT NOT NULL DEFAULT 'seed'   -- seed|llm
 );
 
+-- How many of a food's table units are in another unit: a plate of biryani in cups.
+-- Worked out once by the LLM (nutrition.units_in), then reused.
+CREATE TABLE IF NOT EXISTS portions (
+    food        TEXT NOT NULL,
+    unit        TEXT NOT NULL,
+    ratio       REAL NOT NULL,
+    PRIMARY KEY (food, unit)
+);
+
 -- Long-term memory. UNIQUE(user_id, key) is what stops memory from growing
 -- without bound: a new value for a known key is an upsert, not a new row.
 CREATE TABLE IF NOT EXISTS memories (
@@ -101,7 +110,7 @@ CREATE TABLE IF NOT EXISTS memory_history (
 CREATE TABLE IF NOT EXISTS messages (
     id          TEXT PRIMARY KEY,
     user_id     TEXT NOT NULL,
-    role        TEXT NOT NULL,
+    role        TEXT NOT NULL,           -- user|tools|assistant, one of each per turn
     content     TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
@@ -255,13 +264,25 @@ def _hours_ago(n: int) -> str:
     return (datetime.now(timezone.utc) - timedelta(hours=n)).isoformat(timespec="seconds")
 
 
-def last_meal(user_id: str) -> dict | None:
-    """The meal "that" refers to: the last one recorded in 24 hours, whichever day it counts toward."""
+def last_meal(user_id: str, meal_type: str = "last") -> dict | None:
+    """The meal "that" refers to: the last one recorded in 24 hours, whichever day it counts toward.
+    With a meal_type, the last lunch, dinner and so on."""
     row = connect().execute(
-        "SELECT * FROM meals WHERE user_id=? AND deleted=0 AND logged_at >= ?"
-        " ORDER BY logged_at DESC, rowid DESC LIMIT 1", (user_id, _hours_ago(24)),
+        "SELECT *, (SELECT GROUP_CONCAT(name, ', ') FROM meal_items WHERE meal_id = meals.id) foods"
+        " FROM meals WHERE user_id=? AND deleted=0 AND logged_at >= ? AND ? IN ('last', meal_type)"
+        " ORDER BY logged_at DESC, rowid DESC LIMIT 1", (user_id, _hours_ago(24), meal_type),
     ).fetchone()
     return dict(row) if row else None
+
+
+def logged_days(user_id: str, since: str) -> dict[str, dict[str, float]]:
+    """kcal and protein_g for each day with at least one meal, from `since` to today."""
+    rows = connect().execute(
+        "SELECT m.meal_date d, SUM(i.quantity * i.kcal_per_unit) kcal,"
+        " SUM(i.quantity * i.protein_per_unit) protein_g FROM meals m"
+        " JOIN meal_items i ON i.meal_id = m.id WHERE m.user_id=? AND m.deleted=0"
+        " AND m.meal_date BETWEEN ? AND ? GROUP BY m.meal_date", (user_id, since, today_str())).fetchall()
+    return {r["d"]: {"kcal": r["kcal"], "protein_g": r["protein_g"]} for r in rows}
 
 
 def move_meal(meal_id: str, day: str) -> None:
@@ -269,23 +290,32 @@ def move_meal(meal_id: str, day: str) -> None:
         conn.execute("UPDATE meals SET meal_date=? WHERE id=?", (day, meal_id))
 
 
-def find_recent_item(user_id: str, name_fragment: str) -> dict | None:
+def find_recent_item(user_id: str, name_fragment: str, meal_type: str = "last") -> dict | None:
     """Locate the item a correction refers to: most recent fuzzy name match, recorded in 48 hours."""
     row = connect().execute(
         """
         SELECT i.*, m.meal_date FROM meal_items i JOIN meals m ON m.id = i.meal_id
         WHERE m.user_id = ? AND m.deleted = 0 AND m.logged_at >= ?
-          AND LOWER(i.name) LIKE ?
+          AND LOWER(i.name) LIKE ? AND ? IN ('last', m.meal_type)
         ORDER BY m.logged_at DESC, i.rowid DESC LIMIT 1
         """,
-        (user_id, _hours_ago(48), f"%{name_fragment.lower().strip()}%"),
+        (user_id, _hours_ago(48), f"%{name_fragment.lower().strip()}%", meal_type),
     ).fetchone()
     return dict(row) if row else None
 
 
-def update_item_quantity(item_id: str, quantity: float) -> None:
+def update_item(item: dict, quantity: float, portion: dict[str, Any]) -> None:
+    """Set an item's quantity, unit and macros per unit. A quantity of 0 removes it, and the
+    meal too if that was all of it, so a coach never sees "0 x curd"."""
     with tx() as conn:
-        conn.execute("UPDATE meal_items SET quantity=? WHERE id=?", (quantity, item_id))
+        if quantity > 0:
+            conn.execute("UPDATE meal_items SET quantity=:q, unit=:unit, kcal_per_unit=:kcal_per_unit,"
+                         " protein_per_unit=:protein_per_unit, carbs_per_unit=:carbs_per_unit,"
+                         " fat_per_unit=:fat_per_unit WHERE id=:id", {**portion, "q": quantity, "id": item["id"]})
+            return
+        conn.execute("DELETE FROM meal_items WHERE id=?", (item["id"],))
+        conn.execute("UPDATE meals SET deleted=1 WHERE id=? AND NOT EXISTS"
+                     " (SELECT 1 FROM meal_items WHERE meal_id=meals.id)", (item["meal_id"],))
 
 
 def scale_meal(meal_id: str, factor: float) -> None:

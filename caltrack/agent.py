@@ -18,9 +18,11 @@ all the reasoning and makes exactly one tool call.
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Annotated, TypedDict
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -54,6 +56,12 @@ MAX_TOOL_LOOPS = 4
 # it is not what gets written to the stored transcript -- that records the real
 # photo path.
 PHOTO_ONLY_TEXT = "Here's a photo of what I ate."
+
+
+def _this_turn(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """Everything after the user's latest message. What comes before it is history."""
+    last = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+    return messages[last + 1:]
 
 
 def _perceive(state: AgentState) -> dict:
@@ -142,15 +150,31 @@ def _assistant(state: AgentState) -> dict:
     # of logging the photo, despite the note above saying not to. So on a photo
     # turn the tools that edit earlier meals are simply not offered.
     llm = text_llm_with_tools(tools.PHOTO_TOOLS if state.get("photo_meal") else tools.ALL_TOOLS)
-    resp = llm.invoke([SystemMessage(content=system), *state["messages"]])
+    try:
+        resp = llm.invoke([SystemMessage(content=system), *state["messages"]])
+    except Exception:
+        # The meal is already saved. An error now would make them send it again and log it twice.
+        done = _changes_made(state["messages"])
+        if not done:
+            raise
+        logging.getLogger(__name__).exception("no reply after a change; sending the tool's own words")
+        resp = AIMessage(content=done)
     return {"messages": [resp]}
+
+
+def _changes_made(messages: list[BaseMessage]) -> str:
+    """What this turn has already changed in the database, in words fit for the user."""
+    names = {t.name for t in (tools.log_meal, *tools.EDIT_TOOLS)}
+    return "\n".join(m.content.split("\n")[0] for m in _this_turn(messages)
+                     if isinstance(m, ToolMessage) and m.name in names and "\n" in m.content)
 
 
 def _route(state: AgentState) -> str:
     last = state["messages"][-1]
     if isinstance(last, AIMessage) and last.tool_calls:
         # Hard stop on runaway loops; a stuck agent is worse than a short answer.
-        if sum(1 for m in state["messages"] if isinstance(m, AIMessage) and m.tool_calls) > MAX_TOOL_LOOPS:
+        if sum(isinstance(m, AIMessage) and bool(m.tool_calls)
+               for m in _this_turn(state["messages"])) > MAX_TOOL_LOOPS:
             return END
         return "tools"
     return END
@@ -215,13 +239,36 @@ def _text_of(content) -> str:
     return ""
 
 
-def _history(user_id: str, limit: int = 8) -> list[BaseMessage]:
-    """Rehydrate the thread from SQLite so a fresh process continues mid-conversation."""
+def _history(user_id: str, limit: int = 12) -> list[BaseMessage]:
+    """Rehydrate the thread from SQLite so a fresh process continues mid-conversation.
+
+    Past tool calls are part of it. With only the replies ("Logged: 1 chai = 100 kcal"),
+    the model learns to write that sentence without calling log_meal: from the fifth
+    message on, 48 of 48 meals were confirmed to the user and never saved.
+    """
     out: list[BaseMessage] = []
     for m in db.recent_messages(user_id, limit=limit):
-        out.append(HumanMessage(content=m["content"]) if m["role"] == "user"
-                   else AIMessage(content=m["content"]))
+        if m["role"] == "user":
+            out.append(HumanMessage(content=m["content"]))
+        elif not out:
+            continue  # the limit cut a turn in half; a thread starts with the user
+        elif m["role"] == "tools":
+            calls = json.loads(m["content"])
+            out.append(AIMessage(content="", tool_calls=[{k: c[k] for k in ("name", "args", "id")} for c in calls]))
+            out += [ToolMessage(content=c["result"], tool_call_id=c["id"], name=c["name"]) for c in calls]
+        elif m["content"]:
+            out.append(AIMessage(content=m["content"]))
     return out
+
+
+def _tool_record(messages: list[BaseMessage]) -> list[dict]:
+    """This turn's successful tool calls, for the transcript. Only the first line of each result:
+    the rest is that moment's totals, which would be wrong by the next message."""
+    turn = _this_turn(messages)
+    done = {m.tool_call_id: m.content.split("\n")[0] for m in turn
+            if isinstance(m, ToolMessage) and m.status != "error"}
+    return [{"name": c["name"], "args": c["args"], "id": c["id"], "result": done[c["id"]]}
+            for m in turn if isinstance(m, AIMessage) for c in m.tool_calls if c["id"] in done]
 
 
 def _turn_state(user_id: str, text: str, image_path: str | None) -> AgentState:
@@ -236,10 +283,13 @@ def _turn_state(user_id: str, text: str, image_path: str | None) -> AgentState:
     }
 
 
-def _finish(user_id: str, user_text: str, reply: str, image_path: str | None) -> None:
+def _finish(user_id: str, user_text: str, reply: str, image_path: str | None,
+            messages: list[BaseMessage]) -> None:
     """Persist the turn, then kick memory extraction off the critical path."""
     logged = user_text or f"[photo: {image_path}]"
     db.append_message(user_id, "user", logged)
+    if calls := _tool_record(messages):
+        db.append_message(user_id, "tools", json.dumps(calls))
     db.append_message(user_id, "assistant", reply)
     memory.extract_async(user_id, logged, reply)
 
@@ -249,13 +299,14 @@ def chat(user_id: str, text: str, image_path: str | None = None) -> str:
     state = _turn_state(user_id, text, image_path)
     result = graph().invoke(state)
     reply = ""
-    for m in reversed(result["messages"]):
+    for m in reversed(_this_turn(result["messages"])):
         if isinstance(m, AIMessage):
             piece = _text_of(m.content).strip()
             if piece:
                 reply = piece
                 break
-    _finish(user_id, text, reply, image_path)
+    reply = reply or _changes_made(result["messages"])
+    _finish(user_id, text, reply, image_path, result["messages"])
     return reply
 
 
@@ -264,7 +315,12 @@ def chat_stream(user_id: str, text: str, image_path: str | None = None):
     soon as the model produces them rather than after the whole turn."""
     state = _turn_state(user_id, text, image_path)
     emitted: list[str] = []
-    for chunk, meta in graph().stream(state, stream_mode="messages"):
+    messages: list[BaseMessage] = []
+    for mode, part in graph().stream(state, stream_mode=["messages", "values"]):
+        if mode == "values":
+            messages = part["messages"]
+            continue
+        chunk, meta = part
         if meta.get("langgraph_node") != "assistant":
             continue
         if not isinstance(chunk, AIMessage):
@@ -273,7 +329,7 @@ def chat_stream(user_id: str, text: str, image_path: str | None = None):
         if piece:
             emitted.append(piece)
             yield piece
-    _finish(user_id, text, "".join(emitted).strip(), image_path)
+    _finish(user_id, text, "".join(emitted).strip(), image_path, messages)
 
 
 def chat_stream_events(user_id: str, text: str, image_path: str | None = None):
@@ -290,9 +346,12 @@ def chat_stream_events(user_id: str, text: str, image_path: str | None = None):
     """
     state = _turn_state(user_id, text, image_path)
     emitted: list[str] = []
+    messages: list[BaseMessage] = []
 
-    for mode, chunk in graph().stream(state, stream_mode=["messages", "updates"]):
-        if mode == "updates":
+    for mode, chunk in graph().stream(state, stream_mode=["messages", "updates", "values"]):
+        if mode == "values":
+            messages = chunk["messages"]
+        elif mode == "updates":
             for node, payload in (chunk or {}).items():
                 if node != "assistant":
                     continue
@@ -310,5 +369,5 @@ def chat_stream_events(user_id: str, text: str, image_path: str | None = None):
                     yield {"type": "token", "text": piece}
 
     reply = "".join(emitted).strip()
-    _finish(user_id, text, reply, image_path)
+    _finish(user_id, text, reply, image_path, messages)
     yield {"type": "done", "reply": reply}

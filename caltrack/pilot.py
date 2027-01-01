@@ -13,7 +13,7 @@ Flow
   2. "join <code>" links the client to that coach and sends the consent notice.
      Nothing else is stored and no model is called until they reply YES.
      Numbers that never joined get one fixed reply and cost nothing.
-  3. After YES, each text or photo goes through agent.chat with the phone number
+  3. After YES, each text or photo goes through agent.chat with their WhatsApp ID
      as user_id, and the reply goes back over the WhatsApp Cloud API. With a
      Gemini key, voice notes are turned into text first.
   4. The coach sees the client's day at / and can set calorie and protein goals.
@@ -72,7 +72,8 @@ DAILY_CAP = 60  # answered messages per client in 24 hours, so one phone can't r
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pilot_clients (
-    user_id      TEXT PRIMARY KEY,   -- WhatsApp number; also the agent's user_id
+    user_id      TEXT PRIMARY KEY,   -- see _uid(); also the agent's user_id
+    label        TEXT NOT NULL DEFAULT '',  -- what the coach sees: "Rahul (…1234)"; set at YES
     coach        TEXT NOT NULL,
     joined_at    TEXT NOT NULL,
     consented_at TEXT                -- NULL until they reply YES
@@ -86,7 +87,7 @@ NOT_JOINED = ("Hi! This number logs meals for clients of our pilot coaches. Open
 BAD_CODE = "I don't know that coach code. Check the link your coach sent you."
 CONSENT = ("Welcome to {coach}'s meal-logging pilot.\n\n"
            "You tell me what you eat, in words or photos, and I log the calories and protein. "
-           "{coach} can see your meals and daily totals and set your goals. Your messages, photos and voice notes "
+           "{coach} can see your WhatsApp name, your meals and daily totals, and set your goals. Your messages, photos and voice notes "
            "are processed by an AI provider (Anthropic or Google) to work out what you ate. Photos and recordings "
            "are not kept.\n\n"
            "Send \"delete my data\" at any time to erase everything.\n\n"
@@ -106,8 +107,8 @@ FAILED = "Sorry, something went wrong on my side. Please send that again in a mi
 YES = {"yes", "y", "ok", "okay", "agree", "i agree", "yes please"}
 # Anything worded like a deletion request gets the exact phrase. The agent can't erase an account
 # and told people to contact support, which the consent notice contradicts.
-ASKS_DELETE = re.compile(r"\b(delete|erase|remove|wipe)\b.*\b(my (\w+ )?(data|account|info|information|history)"
-                         r"|(about|on) me)\b")
+ASKS_DELETE = re.compile(r"(?=.*\b(delete|erase|remove|wipe|hata\w*|mita\w*)\b)"  # "mera data delete kar do"
+                         r".*\b((my|mera|meri|mere) (\w+ )?(data|account|info|information|history)|(about|on) me)\b")
 
 
 @contextlib.asynccontextmanager
@@ -149,8 +150,11 @@ async def receive(request: Request) -> dict:
         raise HTTPException(403)
     for entry in json.loads(body).get("entry", []):
         for change in entry.get("changes", []):
-            for msg in change.get("value", {}).get("messages", []):  # delivery receipts have none
-                _inbox.put(msg)
+            value = change.get("value", {})
+            name = next((c.get("profile", {}).get("name", "") for c in value.get("contacts", [])), "")
+            for msg in value.get("messages", []):  # delivery receipts have none
+                if msg.get("type") not in ("reaction", "system"):  # a thumbs-up needs no answer
+                    _inbox.put({**msg, "name": name})
     return {"ok": True}
 
 
@@ -174,18 +178,24 @@ def _worker() -> None:
 threading.Thread(target=_worker, daemon=True, name="pilot-worker").start()
 
 
+def _uid(msg: dict) -> str:
+    """Meta's ID for this person and our business. It comes with every message, while the phone
+    number is left out for someone who has set a WhatsApp username, unless they are a known contact.
+    Keyed on the number, a client whose number appears or disappears would become someone else."""
+    return msg.get("from_user_id") or msg["from"]
+
+
 def handle(msg: dict) -> None:
     with db.tx() as c:
         if c.execute("INSERT OR IGNORE INTO pilot_seen VALUES (?)", (msg["id"],)).rowcount == 0:
             return  # Meta re-sent a message we already answered
-    uid = msg["from"]
     try:
         show_typing(msg["id"])
-        out = reply(uid, msg)
+        out = reply(_uid(msg), msg) or FAILED
     except Exception:
         log.exception("turn failed for message %s", msg["id"])
         out = FAILED
-    send_text(uid, out)
+    send_text(msg, out)
 
 
 def _words(text: str) -> str:
@@ -223,7 +233,8 @@ def reply(uid: str, msg: dict) -> str:
         if words not in YES:
             return NEED_YES
         with db.tx() as c:
-            c.execute("UPDATE pilot_clients SET consented_at=? WHERE user_id=?", (db._now(), uid))
+            c.execute("UPDATE pilot_clients SET consented_at=?, label=? WHERE user_id=?",
+                      (db._now(), _label(msg), uid))
         return STARTED
 
     since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
@@ -270,8 +281,10 @@ def download(media_id: str) -> Path:
     return Path(path)
 
 
-def send_text(to: str, body: str) -> None:
-    _graph(f"{API}/{PHONE_ID}/messages", {"messaging_product": "whatsapp", "to": to,
+def send_text(msg: dict, body: str) -> None:
+    """Answer the person who sent `msg`: by phone number, or by Meta's ID if the number is hidden."""
+    to = {"to": msg["from"]} if msg.get("from") else {"recipient": _uid(msg)}
+    _graph(f"{API}/{PHONE_ID}/messages", {"messaging_product": "whatsapp", "recipient_type": "individual", **to,
                                           "type": "text", "text": {"body": body[:4096]}})
 
 
@@ -319,18 +332,10 @@ def _clients(coach: str | None = None) -> list:
     return db.connect().execute(q + " ORDER BY joined_at", args).fetchall()
 
 
-def _logged_days(uid: str, since: str) -> dict[str, float]:
-    """kcal per day with at least one meal, from `since` to today."""
-    rows = db.connect().execute(
-        "SELECT m.meal_date d, SUM(i.quantity * i.kcal_per_unit) kcal FROM meals m"
-        " JOIN meal_items i ON i.meal_id = m.id WHERE m.user_id=? AND m.deleted=0"
-        " AND m.meal_date >= ? GROUP BY m.meal_date", (uid, since)).fetchall()
-    return {r["d"]: r["kcal"] for r in rows}
-
-
-def _label(uid: str) -> str:
-    name = db.get_memory(uid, "profile.name")
-    return f"{name['value']} (…{uid[-4:]})" if name else f"…{uid[-4:]}"
+def _label(msg: dict) -> str:
+    """"Rahul (…1234)": their WhatsApp name, and the last digits of the number if Meta gives it."""
+    number = f"(…{msg['from'][-4:]})" if msg.get("from") else ""
+    return f"{msg.get('name', '').strip()[:40]} {number}".strip() or f"client {_uid(msg)[-4:]}"
 
 
 def _ref(uid: str) -> str:
@@ -362,6 +367,12 @@ def set_goal(request: Request, coach: str = Depends(_coach), ref: str = Form(),
     return RedirectResponse("/", status_code=303)
 
 
+def _amount(item: dict) -> str:
+    """"2 × roti", but "150 g paneer" and "1 plate biryani": what they said, so a coach can check it."""
+    unit = "×" if item["unit"] in ("piece", "serving") else item["unit"]
+    return f"{item['quantity']:g} {unit} {item['name']}"
+
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard(coach: str = Depends(_coach), days_ago: int = 0) -> str:
     days_ago = min(max(days_ago, 0), 6)
@@ -370,15 +381,15 @@ def dashboard(coach: str = Depends(_coach), days_ago: int = 0) -> str:
     rows = []
     for cl in _clients(coach):
         uid = cl["user_id"]
-        logged = _logged_days(uid, db.today_str(-6))
+        logged = db.logged_days(uid, db.today_str(-6))
         t = db.daily_totals(uid, day)
         kcal_goal, protein_goal = (db.goal_number(uid, key) for key in GOALS)
-        avg = f"{sum(logged.values()) / len(logged):.0f}" if logged else "–"
+        avg = f"{sum(d['kcal'] for d in logged.values()) / len(logged):.0f}" if logged else "–"
         meals = "<br>".join(
-            e(f"{m['meal_type'].replace('unknown', 'meal')}: " + ", ".join(f"{i['quantity']:g} × {i['name']}" for i in m["items"])
+            e(f"{m['meal_type'].replace('unknown', 'meal')}: " + ", ".join(_amount(i) for i in m["items"])
               + f" ({sum(i['kcal'] for i in m['items']):.0f} kcal)")
             for m in db.get_meals(uid, day)) or "<span class=muted>nothing logged</span>"
-        rows.append(f"<tr><td>{e(_label(uid))}</td>"
+        rows.append(f"<tr><td>{e(cl['label'])}</td>"
                     f"<td>{t['kcal']:.0f}{f' of {kcal_goal}' if kcal_goal else ''}</td>"
                     f"<td>{t['protein_g']:.0f}{f' of {protein_goal}' if protein_goal else ''} g</td>"
                     f"<td>{len(logged)} of 7</td><td>{avg}</td>"
@@ -425,9 +436,9 @@ def report(today: date | None = None) -> str:
     reached = active = 0
     for cl in _clients():
         start = datetime.fromisoformat(cl["consented_at"]).astimezone().date()
-        logged = _logged_days(cl["user_id"], start.isoformat())
+        logged = db.logged_days(cl["user_id"], start.isoformat())
         weeks = [sum((start + timedelta(7 * w + k)).isoformat() in logged for k in range(7)) for w in range(4)]
-        lines.append(f"{cl['coach']:10} {_label(cl['user_id'])[:22]:22} " + " ".join(f"{n:2}" for n in weeks))
+        lines.append(f"{cl['coach']:10} {cl['label'][:22]:22} " + " ".join(f"{n:2}" for n in weeks))
         if today >= start + timedelta(28):
             reached += 1
             active += weeks[3] >= 3

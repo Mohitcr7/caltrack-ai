@@ -393,4 +393,40 @@ CASES: list[Case] = [
                  expect_db=[("back to zero", kcal_between(0, 1))]),
         ],
     ),
+
+    # Every case above is one to three turns, and all of them passed while the
+    # product was broken: from the fifth message on, the model wrote "Logged: ..."
+    # without calling log_meal, because its history held only its past replies.
+    Case(
+        name="whole_day",
+        why="Eight meals in one conversation. Each one has to reach the database, not just the reply.",
+        turns=[Turn(text=text, expect_db=[(f"meal {n} saved", meal_count(n))]) for n, text in enumerate((
+            "had 2 idlis for breakfast", "one chai", "rajma and rice for lunch", "an apple as a snack",
+            "2 biscuits and chai", "3 rotis and dal for dinner", "one glass of milk before bed", "and 5 almonds"), 1)],
+    ),
+
+    Case(
+        name="weighed_food",
+        why="Grams and millilitres. This used to log 150 x 100g of paneer and 250 cups of milk: 77,250 kcal.",
+        turns=[Turn(text="had 150g paneer and 250 ml milk",
+                    expect_db=[("one meal", meal_count(1)), ("about 550 kcal", kcal_between(480, 640))])],
+    ),
+
+    Case(
+        name="edit_earlier_meal",
+        why="An edit to a named meal must not land on the last one.",
+        turns=[
+            Turn(text="had 2 rotis and dal for lunch"),
+            Turn(text="had 2 dosas for dinner", expect_db=[("both logged", meal_count(2))]),
+            Turn(text="I only ate half of my lunch",
+                 expect_db=[("lunch halved", has_item("roti", 1)), ("dinner untouched", has_item("dosa", 2))]),
+        ],
+    ),
+
+    Case(
+        name="label_calories",
+        why="A number the user reads off a pack beats the table.",
+        turns=[Turn(text="had a protein bar, label says 187 kcal and 12g protein",
+                    expect_db=[("187 kcal", kcal_between(186, 188)), ("12 g protein", protein_between(11.9, 12.1))])],
+    ),
 ]

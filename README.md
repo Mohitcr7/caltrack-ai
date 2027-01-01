@@ -27,7 +27,7 @@ meal at half portions, not a full meal plus a correction. And 735 + 437 = 1172
 exactly, because that total is a `SUM()` over the database rather than anything
 the model computed.
 
-**Status:** all six core features implemented. 19/19 evals pass, 6/6 failover
+**Status:** all six core features implemented. 23/23 evals pass, 6/6 failover
 tests pass. Latency measured and reported below. Known gaps are documented in
 [Assumptions and trade-offs](#assumptions-and-trade-offs) and
 [What I'd build next](#what-id-build-next) rather than left for you to find.
@@ -149,10 +149,10 @@ The module layout behind that diagram:
 cli.py       terminal loop, splits an image path out of the message
 agent.py     LangGraph state machine — the orchestrator
 prompts.py   system prompt assembly (local reads only, no model calls)
-tools.py     11 tools; the model's only way to touch data
+tools.py     12 tools; the model's only way to touch data
 vision.py    image → food names and portions (never calories)
 memory.py    facts / aliases, two-tier read, async write
-nutrition.py food name → macros (table first, LLM last)
+nutrition.py food name and unit → macros (table first, LLM last)
 db.py        SQLite; the single source of truth
 ```
 
@@ -174,12 +174,13 @@ loop, capped at 4 iterations — a stuck agent is worse than a short answer.
 A turn in full:
 
 1. CLI pulls any image path out of the message.
-2. `_turn_state` sets the `CURRENT_USER` contextvar and rehydrates the last 8
-   messages **from SQLite**, which is why a fresh process resumes mid-thread.
+2. `_turn_state` sets the `CURRENT_USER` contextvar and rehydrates the last 4
+   turns, tool calls included, **from SQLite**, which is why a fresh process
+   resumes mid-thread.
 3. `perceive` runs the vision model if there's a photo.
 4. `assistant` builds the system prompt from four local sources — static
    instructions, today's date, tier-1 memory, and today's running totals — then
-   calls the text model with 11 tools bound.
+   calls the text model with 12 tools bound.
 5. Tools execute; the loop returns to `assistant` for the reply.
 6. `_finish` persists the turn, then fires memory extraction on a background
    thread. The user already has their answer.
@@ -285,20 +286,23 @@ vegetarian."
 
 ## Tool design
 
-Eleven tools, split by **side effect** rather than by topic.
+Twelve tools, split by **side effect** rather than by topic.
 
 | | Tools |
 |---|---|
 | **Create** | `log_meal` |
 | **Edit** | `correct_item`, `scale_last_meal`, `move_last_meal`, `delete_last_meal` |
-| **Read** | `today_summary`, `meals_on_day`, `lookup_nutrition` |
+| **Read** | `today_summary`, `week_summary`, `meals_on_day`, `lookup_nutrition` |
 | **Memory** | `recall_memory`, `remember`, `save_shortcut` |
 
 The model's hardest job isn't choosing between "log" and "look up" — it's not
 corrupting the day's totals. So every operation that mutates a logged meal is
 its own narrow tool whose name says exactly what it does to the data.
 `correct_item` **cannot create a meal**; it finds an existing item and overwrites
-its quantity.
+its amount.
+
+The edit tools act on the last meal unless the user names one ("half of my
+lunch"). They answer with the meal they changed, so the reply can't claim another.
 
 That separation is why "actually that was 3 rotis not 2" can't double-count. A
 single fat `update_meal` tool would be one bad model decision away from logging
@@ -339,6 +343,22 @@ supersede the prompt's copy, plus a rule forbidding arithmetic outright:
 
 > Never add, subtract or compute a total yourself. Every number you say must be
 > copied from somewhere you were given it.
+
+**A worse bug: "Logged" with nothing logged.** From the fifth message of a
+conversation on, 48 of 48 meals were confirmed to the user and never saved. The
+history given to the model held its past replies ("Logged: 1 chai = 105 kcal")
+but not the tool calls behind them, so it learned to write the sentence and skip
+the call. The transcript now keeps the calls, and a run of 80 such messages saved
+all 80. Every eval passed throughout, because none was longer than three turns.
+`whole_day` now sends eight.
+
+**Units are converted in code.** Foods are stored per piece, cup or 100 g. "150g
+paneer and 250 ml milk" used to be multiplied straight in: 77,250 kcal. The model
+now passes the number and unit as said, and `nutrition.py` converts. Weights and
+volumes are arithmetic where the table allows it. Otherwise ("a plate of biryani"
+in cups) the LLM gives the food's calories per 100 g and the weight of the
+portion, once, and the result is cached. In a check of 42 portions, 39 fell in the
+range I expected.
 
 ---
 
@@ -494,7 +514,8 @@ Rather than pad with filler to cross the threshold, I spent the 1500-token gap o
 content that earns its place: worked examples of the log-vs-ask judgement,
 correction handling, portion conventions, meal typing. **One of those examples
 immediately fixed a real behavioural bug** (the permission-seeking above). The
-prefix is now 4282 tokens and caching engages.
+prefix became 4282 tokens and caching engaged. It has since grown to about 6,400,
+so the costs below are out of date; the ratio between them is not.
 
 Per-call input cost on Haiku 4.5 ($1.00/MTok input, 1.25× write, 0.1× read):
 
@@ -523,13 +544,13 @@ If the cache economics were flatly negative I'd keep the content and drop the
 
 ## Evals
 
-`evals/run_evals.py` — **19/19 passing.**
+`evals/run_evals.py` — **23/23 passing.**
 
 **The suite is not deterministic, and you should expect an occasional red run.**
 Every case drives a real model, so a borderline judgement can land differently
 between runs. Observed rate while writing this: one failure across seven full
 runs, on a case that passed on every retry. I am reporting that rather than
-quoting a clean 19/19 and letting you discover it, because a suite that passes 6
+quoting a clean score and letting you discover it, because a suite that passes 6
 times in 7 is a different claim from one that passes always.
 
 The fix is not to loosen the assertions until everything is green — the
@@ -548,7 +569,8 @@ Each case runs against a clean slate for its own user, so multi-turn behaviour
 Covered: basic logging · correction without double-counting · fractional portions
 · under-specified input · totals and macro queries · memory writes · shortcut
 recall across sessions · teaching a shortcut · "same as yesterday" · photo ·
-photo + caption · late meals and moving a meal · goals · vegetarian awareness · deletion · session isolation.
+photo + caption · late meals and moving a meal · an eight-meal day ·
+weighed food · label calories · editing an earlier meal · goals · vegetarian awareness · deletion · session isolation.
 
 **One eval failure worth admitting.** The image case originally asserted only
 `meal_count(1)` — and it passed green while the vision model was reporting
@@ -636,10 +658,11 @@ getting much slower.
 
 ## Assumptions and trade-offs
 
-**Nutrition is approximate.** A 67-food table of typical Indian home portions,
-±15%. Deliberate: better coverage than a US-centric API for this user base, and
-no network call on the hot path. A user weighing food on a scale would find it
-frustrating.
+**Nutrition is approximate.** A 193-food table of typical Indian home portions,
+±15-20%. Deliberate: better coverage than a US-centric API for this user base, and
+no network call on the hot path. Grams, plates and pieces the table doesn't list
+are converted with an LLM estimate, which adds a second or two the first time a
+food is logged that way. Calories the user reads off a label are used as they are.
 
 **Failover is now verified with a live Gemini call, and it needed two fixes to get
 there.** `CALTRACK_PROVIDER=google`, `basic_log` and `correction_no_double_count`
@@ -718,8 +741,8 @@ In priority order.
    than when a self-reported number is low.
 4. **Per-user timezones.** A day boundary that depends on the server is wrong for
    the product this is meant to be.
-5. **Meal editing by reference** — "the dal at lunch, not dinner". Today only the
-   last meal can be moved, scaled or removed.
+5. **Edits to meals older than a day.** Today a meal can be scaled, moved or
+   removed for 24 hours after it was logged.
 6. **Flake-resistant evals.** Cases that exercise a borderline judgement should
    run N times and require a pass rate, rather than passing or failing on a
    single sample of a nondeterministic system. Today one run is one sample.

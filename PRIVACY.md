@@ -1,6 +1,6 @@
 # CalTrack AI pilot: privacy policy
 
-Last updated: 30 December 2026
+Last updated: 31 December 2026
 
 This policy covers the CalTrack AI pilot on WhatsApp. You message a WhatsApp
 number with what you eat, the bot logs calories and protein, and your coach
@@ -9,7 +9,9 @@ macchcr7@gmail.com.
 
 ## What we collect
 
-- Your WhatsApp phone number, and the coach code you sent to join.
+- Your WhatsApp ID (an ID Meta creates for you, or your phone number), your
+  WhatsApp name, the last 4 digits of your number if WhatsApp shares it, and the
+  coach code you sent to join.
 - What you send the bot: meal descriptions, photo captions, the text of your
   voice notes, and anything you
   ask it to remember, such as your name, a calorie goal or "I'm vegetarian".
@@ -23,7 +25,7 @@ macchcr7@gmail.com.
   kept like any other message; the recording is not stored.
 - WhatsApp message IDs, kept so the same message is never processed twice.
 
-Before you reply YES, we store only your number and the coach code you sent.
+Before you reply YES, we store only your WhatsApp ID and the coach code you sent.
 If you message the number without joining, we store only the message ID.
 
 We do not collect your contacts, location or anything else from your phone.
@@ -36,8 +38,8 @@ do not sell your data, show you ads, or use it for marketing.
 
 ## Who sees it
 
-- **Your coach.** The coach whose code you joined with sees your name (if you
-  told the bot), the last 4 digits of your number, your meals, daily totals,
+- **Your coach.** The coach whose code you joined with sees your
+  WhatsApp name, the last 4 digits of your number, your meals, daily totals,
   your goals and how many days you logged. Coaches can set your goals. They do
   not see your chat with the bot. If you join a different coach, only the new coach
   sees your data.

@@ -8,7 +8,7 @@ every operation that mutates a logged meal is its own narrow tool with a name
 that says exactly what it does to the data:
 
     log_meal            creates a new meal, today or on a past day
-    correct_item        changes a quantity on an existing item   <- never creates
+    correct_item        changes an amount on an existing item    <- never creates
     scale_last_meal     multiplies an existing meal
     move_last_meal      changes the day an existing meal counts toward
     delete_last_meal    soft-deletes an existing meal
@@ -19,7 +19,7 @@ be one bad model decision away from logging five rotis, and no amount of prompt
 wording reliably prevents that. Making the wrong action *unrepresentable* is
 cheaper than making it unlikely.
 
-Reads are separate and cheap (`today_summary`, `meals_on_day`,
+Reads are separate and cheap (`today_summary`, `week_summary`, `meals_on_day`,
 `lookup_nutrition`) so the model can check state before mutating it.
 
 Memory gets two tools, matching the two tiers in memory.py: `recall_memory`
@@ -37,7 +37,7 @@ from __future__ import annotations
 import re
 from contextvars import ContextVar
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from langchain_core.tools import tool
 from pydantic import AfterValidator, BaseModel, Field
@@ -85,6 +85,24 @@ def _this_week(day: str) -> str:
 
 Day = Annotated[str, AfterValidator(_past_day)]
 RecentDay = Annotated[str, AfterValidator(_past_day), AfterValidator(_this_week)]
+Meal = Literal["last", "breakfast", "lunch", "dinner", "snack"]  # Gemini refuses an empty string here
+
+
+def _too_much(name: str, kcal: float) -> str:
+    """Why an amount can't be right, or "". Catches a gram count sent as a number of cups."""
+    if kcal <= 5000:
+        return ""
+    return (f"{name} comes to {kcal:.0f} kcal, which can't be right, so nothing was changed. Check the number "
+            "and unit: 150 g is quantity=150, unit='g'.")
+
+
+def _what(meal: dict) -> str:
+    """Names the meal a tool changed, so the reply can't claim it changed another one."""
+    return f"{(meal['meal_type'] or 'unknown').replace('unknown', 'meal')} ({meal['foods']})"
+
+
+def _no_meal(meal: str) -> str:
+    return f"No {'meal' if meal == 'last' else meal} was logged in the last 24 hours, so nothing was changed."
 
 
 def _authoritative_total(uid: str, day: str = "") -> str:
@@ -103,11 +121,12 @@ def _authoritative_total(uid: str, day: str = "") -> str:
     past = ""
     if day and day != db.today_str():
         p = db.daily_totals(uid, day)
-        past = (f" This meal counts toward {'yesterday' if day == db.today_str(-1) else day}, not today; say so. "
-                f"That day is now at {p['kcal']:.0f} kcal, {p['protein_g']:.0f}g protein.")
+        past = (f"This meal counts toward {'yesterday' if day == db.today_str(-1) else day}, not today; say so. "
+                f"That day is now at {p['kcal']:.0f} kcal, {p['protein_g']:.0f}g protein. ")
     t = db.daily_totals(uid)
-    return past + (
-        f" TODAY'S TOTAL AFTER THIS CHANGE (use exactly these numbers, they replace "
+    # the line break marks where the user-facing part ends, see agent._changes_made
+    return "\n" + past + (
+        f"TODAY'S TOTAL AFTER THIS CHANGE (use exactly these numbers, they replace "
         f"any totals given earlier in your instructions): {t['kcal']:.0f} kcal, "
         f"{t['protein_g']:.0f}g protein, {t['carbs_g']:.0f}g carbs, {t['fat_g']:.0f}g fat."
         + db.goal_progress(uid, t)
@@ -121,7 +140,11 @@ def _authoritative_total(uid: str, day: str = "") -> str:
 class FoodItem(BaseModel):
     name: str = Field(description="Plain food name, e.g. 'paratha', 'chai', 'dal'")
     quantity: float = Field(default=1.0, description="How many units. Fractions are fine (0.5, 0.67)")
-    unit: str = Field(default="", description="piece/cup/plate/glass/bowl/slice. Leave blank to use the standard unit")
+    unit: str = Field(default="", description="The unit they said, unconverted: piece, cup, bowl, plate, glass, "
+                      "slice, g, ml. '150 g paneer' is quantity=150, unit='g'. Blank if they gave none")
+    kcal: float | None = Field(default=None, description="ONLY if the user states the calories, e.g. from a "
+                               "label: the total for what they ate of this item. Never your own estimate")
+    protein_g: float | None = Field(default=None, description="Same, for grams of protein they state")
 
 
 class LogMealArgs(BaseModel):
@@ -136,6 +159,17 @@ class LogMealArgs(BaseModel):
 # write tools
 # --------------------------------------------------------------------------
 
+def _state(info: dict, qty: float, kcal: float | None, protein_g: float | None) -> None:
+    """Put calories or protein the user read off a label in place of the table's."""
+    if kcal is not None:
+        ratio = kcal / qty / info["kcal_per_unit"] if info["kcal_per_unit"] else 1
+        for m in nutrition.MACROS:
+            info[m] *= ratio
+        info["kcal_per_unit"] = kcal / qty
+    if protein_g is not None:
+        info["protein_per_unit"] = protein_g / qty
+
+
 @tool(args_schema=LogMealArgs)
 def log_meal(items: list[FoodItem], meal_type: str = "unknown", note: str = "", day: str = "") -> str:
     """Log a NEW meal the user ate, today or on an earlier day. Do not use this to fix a
@@ -144,20 +178,16 @@ def log_meal(items: list[FoodItem], meal_type: str = "unknown", note: str = "", 
     uid = _uid()
     resolved, lines = [], []
     for it in items:
-        info = nutrition.resolve(it.name)
+        info = nutrition.portion(it.name, it.unit)
+        if info is None:
+            return f"Nothing was logged: can't tell how much a '{it.unit}' of {it.name} is. Ask for a rough amount."
         qty = float(it.quantity or 1)
-        resolved.append(
-            {
-                "name": info["name"],
-                "quantity": qty,
-                "unit": it.unit or info["unit"],
-                "kcal_per_unit": info["kcal_per_unit"],
-                "protein_per_unit": info["protein_per_unit"],
-                "carbs_per_unit": info["carbs_per_unit"],
-                "fat_per_unit": info["fat_per_unit"],
-            }
-        )
-        lines.append(f"{qty:g} {it.unit or info['unit']} {info['name']} = {qty * info['kcal_per_unit']:.0f} kcal")
+        _state(info, qty, it.kcal, it.protein_g)
+        kcal = qty * info["kcal_per_unit"]
+        if wrong := _too_much(it.name, kcal):
+            return wrong
+        resolved.append({**info, "quantity": qty})
+        lines.append(f"{qty:g} {info['unit']} {info['name']} = {kcal:.0f} kcal")
 
     if not resolved:
         return "Nothing to log -- no foods were given."
@@ -167,58 +197,75 @@ def log_meal(items: list[FoodItem], meal_type: str = "unknown", note: str = "", 
 
 
 @tool
-def correct_item(food: str, new_quantity: float) -> str:
-    """Fix the quantity of something ALREADY logged, e.g. 'that was 3 rotis not 2'.
-    Finds the most recent matching item and changes its quantity in place. This
-    replaces the old number -- it does not add to it."""
+def correct_item(food: str, new_quantity: float | None = None, unit: str = "", kcal: float | None = None,
+                 meal: Meal = "last") -> str:
+    """Fix the amount of something ALREADY logged, e.g. 'that was 3 rotis not 2'. Finds the
+    most recent matching item and changes it in place. This replaces the old number -- it
+    does not add to it. new_quantity=0 removes the item. unit: only if they name a new one,
+    e.g. 'it was 150 g'. kcal: only if they state the item's total calories. meal: only if
+    they name one, e.g. 'the dal at lunch'."""
     uid = _uid()
-    item = db.find_recent_item(uid, food)
+    item = db.find_recent_item(uid, food, meal)
     if not item:
-        return f"Couldn't find anything matching '{food}' logged recently."
-    old = item["quantity"]
-    db.update_item_quantity(item["id"], float(new_quantity))
-    return (
-        f"Updated {item['name']}: was {old:g}, now {new_quantity:g} {item['unit']}."
+        return f"Couldn't find anything matching '{food}' logged {'recently' if meal == 'last' else 'as ' + meal}."
+    qty = item["quantity"] if new_quantity is None else float(new_quantity)
+    if qty < 0:
+        return "A quantity can't be negative, so nothing was changed."
+    info = nutrition.portion(item["name"], unit) if unit and unit != item["unit"] else dict(item)
+    if info is None:
+        return f"Nothing was changed: can't tell how much a '{unit}' of {food} is. Ask for a rough amount."
+    if qty:
+        _state(info, qty, kcal, None)
+        if wrong := _too_much(food, qty * info["kcal_per_unit"]):
+            return wrong
+    db.update_item(item, qty, {k: info[k] for k in ("unit", *nutrition.MACROS)})
+    was = f"{item['quantity']:g} {item['unit']}"
+    now = f"{qty:g} {info['unit']} = {qty * info['kcal_per_unit']:.0f} kcal"
+    return (f"Updated {item['name']}: was {was}, now {now}." if qty else f"Removed {item['name']}.") \
         + _authoritative_total(uid, item["meal_date"])
-    )
 
 
 @tool
-def scale_last_meal(factor: float, reason: str = "") -> str:
+def scale_last_meal(factor: float, reason: str = "", meal: Meal = "last") -> str:
     """Multiply every item in the most recent meal by a factor. Use for
-    'half of that was my brother's' (0.5) or 'I only ate two thirds' (0.67)."""
+    'half of that was my brother's' (0.5) or 'I only ate two thirds' (0.67).
+    meal: if they name one, 'only ate half my lunch' is meal='lunch', even if they ate since."""
     uid = _uid()
-    last = db.last_meal(uid)
+    if not 0 < factor <= 10:
+        return "The factor must be above 0 and at most 10. To remove a meal, use delete_last_meal."
+    last = db.last_meal(uid, meal)
     if not last:
-        return "No recent meal to adjust."
+        return _no_meal(meal)
     db.scale_meal(last["id"], float(factor))
     return (
-        f"Scaled that meal to {factor:g}x{(' (' + reason + ')') if reason else ''}."
+        f"Changed your {_what(last)} to {factor:g}x{(' (' + reason + ')') if reason else ''}."
         + _authoritative_total(uid, last["meal_date"])
     )
 
 
 @tool
-def move_last_meal(day: RecentDay) -> str:
+def move_last_meal(day: RecentDay, meal: Meal = "last") -> str:
     """Change which day the most recently logged meal counts toward. Use for 'that was
-    yesterday, not today'. day: 'today', 'yesterday', a weekday like 'monday', or '3 days ago'."""
+    yesterday, not today'. day: 'today', 'yesterday', a weekday like 'monday', or '3 days ago'.
+    meal: only if they name one."""
     uid = _uid()
-    last = db.last_meal(uid)
+    last = db.last_meal(uid, meal)
     if not last:
-        return "No recent meal to move."
+        return _no_meal(meal)
     db.move_meal(last["id"], day)
-    return "Moved that meal." + _authoritative_total(uid, day)
+    return f"Moved your {_what(last)} to {day}." + _authoritative_total(uid, day)
 
 
 @tool
-def delete_last_meal() -> str:
-    """Remove the most recently logged meal entirely."""
+def delete_last_meal(meal: Meal = "last") -> str:
+    """Remove the most recently logged meal entirely. meal: only if they name one, e.g.
+    'delete my lunch'. To remove one food from a meal, use correct_item with new_quantity=0."""
     uid = _uid()
-    last = db.last_meal(uid)
+    last = db.last_meal(uid, meal)
     if not last:
-        return "No recent meal to remove."
+        return _no_meal(meal)
     db.soft_delete_meal(last["id"])
-    return "Removed that meal." + _authoritative_total(uid, last["meal_date"])
+    return f"Removed your {_what(last)}." + _authoritative_total(uid, last["meal_date"])
 
 
 # --------------------------------------------------------------------------
@@ -239,6 +286,23 @@ def today_summary() -> str:
 
 
 @tool
+def week_summary() -> str:
+    """The last 7 days including today: calories per day, the total, the daily average and which
+    days have nothing logged. Use for 'how was my week' and 'my average calories'."""
+    uid = _uid()
+    days = db.logged_days(uid, db.today_str(-6))
+    if not days:
+        return "Nothing logged in the last 7 days."
+    name = lambda k: f"{date.fromisoformat(db.today_str(-k)):%a %d %b}"  # noqa: E731
+    week = [(name(k), days.get(db.today_str(-k))) for k in range(6, -1, -1)]
+    total = {m: sum(d[m] for d in days.values()) for m in ("kcal", "protein_g")}
+    return (f"Last 7 days: logged {len(days)} of 7. Average on logged days: {total['kcal'] / len(days):.0f} kcal, "
+            f"{total['protein_g'] / len(days):.0f}g protein. Total: {total['kcal']:.0f} kcal. "
+            + "; ".join(f"{n}: {d['kcal']:.0f} kcal" if d else f"{n}: nothing logged" for n, d in week)
+            + ". Give the average and days logged; list the days only if asked.")
+
+
+@tool
 def meals_on_day(day: Day) -> str:
     """List what the user ate on a given day: 'today', 'yesterday', a weekday like
     'monday', '3 days ago', or YYYY-MM-DD. Use this for 'same as yesterday' and
@@ -256,11 +320,14 @@ def meals_on_day(day: Day) -> str:
 
 
 @tool
-def lookup_nutrition(food: str, quantity: float = 1.0) -> str:
-    """Check calories and macros for a food WITHOUT logging it. Use when the
+def lookup_nutrition(food: str, quantity: float = 1.0, unit: str = "") -> str:
+    """Check calories and macros for a food WITHOUT logging it. unit: as the user
+    said it, e.g. 'g' or 'plate'. Use when the
     user asks 'how many calories in X' or when you need the number to decide
     whether a portion guess matters."""
-    info = nutrition.resolve(food)
+    info = nutrition.portion(food, unit)
+    if info is None:
+        return f"Can't tell how much a '{unit}' of {food} is."
     return (
         f"{quantity:g} {info['unit']} {info['name']}: "
         f"{quantity * info['kcal_per_unit']:.0f} kcal, "
@@ -311,16 +378,18 @@ def save_shortcut(phrase: str, description: str, items: list[FoodItem]) -> str:
     after they explain what 'my usual' is. Call this once you know the contents."""
     memory.save_alias(
         _uid(), phrase, description,
-        [{"name": i.name, "quantity": i.quantity, "unit": i.unit} for i in items],
+        [i.model_dump(exclude_none=True) for i in items],
     )
     return f"Saved '{phrase}' as {description}."
 
 
 ALL_TOOLS = [
     log_meal, correct_item, scale_last_meal, move_last_meal, delete_last_meal,
-    today_summary, meals_on_day, lookup_nutrition,
+    today_summary, week_summary, meals_on_day, lookup_nutrition,
     recall_memory, remember, save_shortcut,
 ]
 
+EDIT_TOOLS = (correct_item, scale_last_meal, move_last_meal, delete_last_meal)
+
 # A photo turn adds one meal and never edits an earlier one (see agent._assistant).
-PHOTO_TOOLS = [x for x in ALL_TOOLS if x not in (correct_item, scale_last_meal, move_last_meal, delete_last_meal)]
+PHOTO_TOOLS = [x for x in ALL_TOOLS if x not in EDIT_TOOLS]

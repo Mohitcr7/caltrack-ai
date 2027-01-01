@@ -21,7 +21,7 @@ os.environ.update(CALTRACK_DB=tempfile.mktemp(suffix=".db"), WHATSAPP_APP_SECRET
                   CALTRACK_COACHES="priya:pw1, rahul:pw2")
 
 from fastapi.testclient import TestClient  # noqa: E402
-from langchain_core.messages import AIMessage  # noqa: E402
+from langchain_core.messages import AIMessage, ToolMessage  # noqa: E402
 from langgraph.graph import START, StateGraph  # noqa: E402
 
 from caltrack import agent, db, llm, nutrition, pilot, tools  # noqa: E402
@@ -29,7 +29,7 @@ from caltrack import agent, db, llm, nutrition, pilot, tools  # noqa: E402
 UID, n = "919800001234", 0
 sent: list[tuple[str, str]] = []
 calls: list[tuple] = []
-pilot.send_text = lambda to, body: sent.append((to, body))
+real_send, pilot.send_text = pilot.send_text, lambda msg, body: sent.append((pilot._uid(msg), body))
 graph: list[tuple] = []
 
 
@@ -51,17 +51,18 @@ def fake_chat(uid, text, image=None):
     return "Logged 2 rotis, 208 kcal."
 
 
-def say(text="", kind="text", mid=None, uid=UID):
+def say(text="", kind="text", mid=None, sender=None):
     global n
     n += 1
-    msg = {"id": mid or f"wamid.{n}", "from": uid, "type": kind}
+    msg = {"id": mid or f"wamid.{n}", "type": kind, **(sender or {"from": UID})}
     if kind == "text":
         msg["text"] = {"body": text}
     elif kind == "image":
         msg["image"] = {"id": "media1", "caption": text}
     elif kind == "audio":
         msg["audio"] = {"id": "media2", "mime_type": "audio/ogg; codecs=opus", "voice": True}
-    body = json.dumps({"entry": [{"changes": [{"value": {"messages": [msg]}}]}]}).encode()
+    body = json.dumps({"entry": [{"changes": [{"value": {"messages": [msg], "contacts": [
+        {"profile": {"name": "Rahul <i>"}}]}}]}]}).encode()
     sig = "sha256=" + hmac.new(b"s3cret", body, hashlib.sha256).hexdigest()
     before = len(sent)
     r = web.post("/whatsapp", content=body, headers={"x-hub-signature-256": sig})
@@ -93,6 +94,38 @@ def main() -> None:
     run({"messages": [call], "user_id": "tester", "photo_meal": False})
     assert db.daily_totals("tester")["kcal"] == 315, "outside photo turns the tool still works"
 
+    # the model sees its past tool calls, not only the "Logged" text, which it learned to write without a call
+    class Model:
+        def __init__(self, *replies): self.replies, self.seen = list(replies), []
+        def invoke(self, messages):
+            self.seen.append(messages)
+            out = self.replies.pop(0)
+            if isinstance(out, Exception):
+                raise out
+            return out
+    log = lambda i: AIMessage(content="", tool_calls=[  # noqa: E731
+        {"name": "log_meal", "args": {"items": [{"name": "roti", "quantity": 2}]}, "id": f"c{i}"}])
+    real_model = agent.text_llm_with_tools
+    for i in range(6):  # more turns than MAX_TOOL_LOOPS: calls from earlier turns must not count
+        model = Model(log(i), AIMessage(content=f"Logged {i}."))
+        agent.text_llm_with_tools = lambda _tools: model
+        assert agent.chat("hist", "had 2 rotis") == f"Logged {i}."
+    kinds = [type(m).__name__ for m in model.seen[0][1:]]
+    assert kinds == ["HumanMessage", "AIMessage", "ToolMessage", "AIMessage"] * 4 + ["HumanMessage"], kinds
+    past = [m.content for m in model.seen[0] if isinstance(m, ToolMessage)]
+    assert past[0] == "Logged: 2 piece roti / chapati = 208 kcal.", "no totals from an earlier moment"
+
+    # the reply fails after the meal is saved: say so, or they send it again and it counts twice
+    model = Model(log("x"), TimeoutError("no reply"))
+    assert agent.chat("half", "had 2 rotis") == "Logged: 2 piece roti / chapati = 208 kcal."
+    model = Model(TimeoutError("no reply"))
+    try:
+        agent.chat("half", "had 2 rotis")
+        raise AssertionError("nothing was saved, so the error has to surface")
+    except TimeoutError:
+        assert db.daily_totals("half")["meals"] == 1
+    agent.text_llm_with_tools = real_model
+
     # past days: the tools do the date arithmetic, and "that meal" is the last one recorded
     ago = lambda k: db.today_str(-k)  # noqa: E731
     monday = date.today() - timedelta(date.today().weekday() or 7)
@@ -118,6 +151,40 @@ def main() -> None:
         out = run({"messages": [call], "user_id": "late", "photo_meal": False})["messages"][-1]
         assert out.status == "error" and "day" in out.content, out
     assert db.connect().execute("SELECT COUNT(*) FROM meals WHERE user_id='late'").fetchone()[0] == 2
+
+    assert "" not in [v for t in tools.ALL_TOOLS for p in t.args.values() for v in p.get("enum", [])], \
+        "Gemini rejects every request with an empty enum value, which kills the backup"
+
+    # units: 150 g of paneer was once 39,750 kcal, and a plate of biryani one cup
+    llm.quick_json = lambda prompt: {"kcal_per_100g": 180, "grams": 300}
+    per = lambda food, unit: round(nutrition.portion(food, unit)["kcal_per_unit"], 2)  # noqa: E731
+    assert (per("paneer", "grams"), per("milk", "ml"), per("almonds", "pieces")) == (2.65, 0.62, 7)
+    assert (per("roti", "piece"), per("dal", ""), per("dal", "katori")) == (104, 180, 112.5)
+    assert (per("chicken biryani", "plate"), per("chicken biryani", "g")) == (540, 1.8)
+    llm.quick_json = lambda prompt: None
+    assert per("chicken biryani", "plate") == 540, "worked out once, then remembered"
+    assert nutrition.portion("samosa", "bucket") is None
+    assert nutrition.resolve("moon cheese")["source"] == "guess" and nutrition.lookup_local("moon cheese") is None
+    tools.CURRENT_USER.set("units")
+    use = lambda t, **a: t.invoke(a)  # noqa: E731
+    today = lambda: db.daily_totals("units")  # noqa: E731
+    assert "Nothing was logged" in use(tools.log_meal, items=[{"name": "samosa", "unit": "bucket"}])
+    assert "can't be right" in use(tools.log_meal, items=[{"name": "paneer", "quantity": 150}]) and not today()["meals"]
+    use(tools.log_meal, items=[{"name": "protein bar", "kcal": 187, "protein_g": 12}])
+    assert (today()["kcal"], today()["protein_g"]) == (187, 12), "the label beats the table"
+    use(tools.delete_last_meal)
+    use(tools.log_meal, meal_type="lunch", items=[{"name": "roti", "quantity": 2}, {"name": "curd"}])
+    use(tools.log_meal, meal_type="dinner", items=[{"name": "paneer", "quantity": 100, "unit": "g"}])
+    assert "150 g" in use(tools.correct_item, food="paneer", new_quantity=150)
+    assert "lunch (roti / chapati, curd / dahi)" in use(tools.scale_last_meal, factor=0.5, meal="lunch")
+    assert today()["kcal"] == 104 + 75 + 397.5
+    assert "No snack was logged" in use(tools.delete_last_meal, meal="snack")
+    use(tools.correct_item, food="curd", new_quantity=0)
+    use(tools.correct_item, food="paneer", new_quantity=0)
+    assert [[i["name"] for i in m["items"]] for m in db.get_meals("units")] == [["roti / chapati"]]
+    use(tools.log_meal, items=[{"name": "roti", "quantity": 3}], day="yesterday")
+    week = use(tools.week_summary)
+    assert "logged 2 of 7. Average on logged days: 208 kcal" in week and "Total: 416 kcal" in week, week
 
     # food matching: exact, alias, near-spelling; no substring guesses
     assert nutrition.lookup_local("kaju")["name"] == "cashews"
@@ -155,6 +222,10 @@ def main() -> None:
     assert not Path(photo).exists(), "photos are not kept"
     assert say(kind="sticker") == pilot.ONLY_TEXT
 
+    # a thumbs-up on a reply is not a message; a turn without words still gets an answer
+    before = len(calls)
+    assert say(kind="reaction") is None and say(kind="system") is None and len(calls) == before
+
     # voice notes: heard only with a Gemini key, and never used as a command to delete
     llm.have_google = lambda: False
     before = len(calls)
@@ -171,7 +242,8 @@ def main() -> None:
     assert say(kind="audio") == pilot.HOW_TO_DELETE
 
     # a loosely worded deletion request gets the exact phrase, a food edit still reaches the agent
-    for ask in ("please delete all my data", "erase everything you have on me", "I want out, remove my account"):
+    for ask in ("please delete all my data", "erase everything you have on me", "I want out, remove my account",
+                "mera sara data delete kar do"):
         assert say(ask) == pilot.HOW_TO_DELETE, ask
     assert not pilot.ASKS_DELETE.search("remove the chai from my lunch") and db.last_meal(UID)
     assert say("boom") == pilot.FAILED
@@ -181,7 +253,7 @@ def main() -> None:
     assert web.get("/", auth=("priya", "wrong")).status_code == 401
     assert "No clients yet" in web.get("/", auth=("rahul", "pw2")).text
     page = web.get("/", auth=("Priya", "pw1")).text
-    assert "…1234" in page and ">416" in page and "&lt;b&gt;roti" in page and "<b>roti" not in page
+    assert "Rahul &lt;i&gt; (…1234)" in page and ">416" in page and "&lt;b&gt;roti" in page and "<b>roti" not in page
     assert "2 × &lt;b&gt;roti" in page
     assert "nothing logged" in web.get("/", params={"days_ago": 1}, auth=("priya", "pw1")).text
     assert "Last logged" in page and date.today().isoformat() in page
@@ -238,6 +310,17 @@ def main() -> None:
         assert not c.execute(f"SELECT 1 FROM {table} WHERE user_id=?", (UID,)).fetchone(), table
     assert not c.execute("SELECT 1 FROM meal_items WHERE meal_id NOT IN (SELECT id FROM meals)").fetchone()
     assert say("had 2 rotis") == pilot.NOT_JOINED
+
+    # someone whose number Meta hides: known by their ID, answered through it, no digits to show
+    hidden = {"from_user_id": "IN.13491208655302741918"}
+    say("join priya", sender=hidden)
+    assert say("yes", sender=hidden) == pilot.STARTED and pilot._clients("priya")[0]["label"] == "Rahul <i>"
+    assert say("delete my data", sender={**hidden, "from": UID}) == pilot.DELETED, "same person, number now visible"
+    assert say("hi", sender=hidden) == pilot.NOT_JOINED
+    real_send(hidden, "hello")
+    assert graph[-1][1]["recipient"] == hidden["from_user_id"] and "to" not in graph[-1][1]
+    real_send({**hidden, "from": UID}, "hello")
+    assert graph[-1][1]["to"] == UID and "recipient" not in graph[-1][1]
 
     # a redeploy answers what is already queued
     with web:
